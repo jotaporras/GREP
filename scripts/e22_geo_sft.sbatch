@@ -89,6 +89,13 @@ MODEL_TAG=${MODEL_TAG:-$( [[ "$MODEL" == "google/gemma-4-31B-it" ]] && echo "" |
 RUN_NAME=${RUN_NAME:-e22_geo_${ARM}${MODEL_TAG}}
 TAG=${TAG:-e22_geometric_scale}
 EVAL_EPOCH_INTERVAL=${EVAL_EPOCH_INTERVAL:-1}
+# Resume / chained jobs: RESUME_FROM = a checkpoint-<step> dir (keep EPOCHS = the
+# planned total), STOP_AFTER_EPOCH ends the job at that epoch boundary, and
+# OVERWRITE_OK=true lets a follow-up job reuse the run dir (same WANDB_RUN_ID).
+RESUME_FROM=${RESUME_FROM:-null}
+STOP_AFTER_EPOCH=${STOP_AFTER_EPOCH:-null}
+OVERWRITE_OK=${OVERWRITE_OK:-false}
+[[ "$RESUME_FROM" == null || -f "$RESUME_FROM/trainer_state.json" ]] || { echo "bad RESUME_FROM=$RESUME_FROM"; exit 2; }
 
 export WANDB_ENTITY=${WANDB_ENTITY:-alelab}
 # gemma-4-31B-it lives under $ALELAB/.cache/huggingface, not the older hf_cache dir.
@@ -121,7 +128,7 @@ case "$ARM" in
   *) echo "unknown ARM=$ARM (hop_depth|text_edges|greg|greg_a)"; exit 2 ;;
 esac
 
-echo "[$(date --iso-8601=seconds)] $RUN_NAME arm=$ARM model=$MODEL data=$DATA_SPLIT eval=$EVAL_GRAPHS max_len=$MAX_SEQ_LENGTH epochs=$EPOCHS tag=$TAG"
+echo "[$(date --iso-8601=seconds)] $RUN_NAME arm=$ARM model=$MODEL data=$DATA_SPLIT eval=$EVAL_GRAPHS max_len=$MAX_SEQ_LENGTH epochs=$EPOCHS tag=$TAG resume=$RESUME_FROM stop=$STOP_AFTER_EPOCH"
 echo "=== python: $(which python) ==="
 
 srun python -m prism.training.train_v3 \
@@ -138,6 +145,9 @@ srun python -m prism.training.train_v3 \
     trainer.learning_rate=0.00025 trainer.epochs="$EPOCHS" trainer.max_steps="$MAX_STEPS" \
     +trainer.sft.save_total_limit=1 \
     trainer.checkpoint_dir="$CHECKPOINT_DIR" \
+    trainer.resume_from_checkpoint="$RESUME_FROM" \
+    trainer.stop_after_epoch="$STOP_AFTER_EPOCH" \
+    trainer.overwrite_ok="$OVERWRITE_OK" \
     trainer.save_name="$RUN_NAME" \
     wandb.run_name="$RUN_NAME" wandb.tag="$TAG" \
     eval.data="$EVAL_GRAPHS" eval.num_graphs=-1 eval.epoch_interval="$EVAL_EPOCH_INTERVAL" \

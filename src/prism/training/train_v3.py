@@ -34,6 +34,7 @@ from transformers import (
     BitsAndBytesConfig,
     PreTrainedModel,
     PreTrainedTokenizer,
+    TrainerCallback,
 )
 from peft import LoraConfig, PeftModel
 from trl import SFTConfig, SFTTrainer
@@ -394,6 +395,9 @@ def train_model(config: omegaconf.DictConfig):
     if config.trainer.gradient_debug:
         trainer.add_callback(callbacks.GradientDebugCallback())
 
+    if config.trainer.stop_after_epoch is not None:
+        trainer.add_callback(_StopAfterEpoch(config.trainer.stop_after_epoch))
+
     cross_eval_dir = os.path.join(sft_args.output_dir, "eval_logs", "cross_eval")
 
     # no_train: evaluate the untrained base model zero-shot instead of training. Uses
@@ -415,7 +419,7 @@ def train_model(config: omegaconf.DictConfig):
             response_format=config.data.response_format,
         )
     else:
-        trainer.train()
+        trainer.train(resume_from_checkpoint=config.trainer.resume_from_checkpoint)
 
     # Save model artifacts
     trainer.save_model()
@@ -453,6 +457,19 @@ def train_model(config: omegaconf.DictConfig):
 # ----------------------------
 # Utilities
 # ----------------------------
+class _StopAfterEpoch(TrainerCallback):
+    """Stop at an epoch boundary (after the epoch-end save) so a SLURM job ends
+    before its time limit and the next job resumes from that checkpoint."""
+
+    def __init__(self, epoch: float):
+        self.epoch = float(epoch)
+
+    def on_epoch_end(self, args, state, control, **kwargs):
+        if state.epoch is not None and state.epoch >= self.epoch - 1e-6:
+            control.should_training_stop = True
+        return control
+
+
 def _bf16_supported() -> bool:
     """Conservative check for bfloat16 support."""
     try:

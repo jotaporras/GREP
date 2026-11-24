@@ -368,6 +368,11 @@ trainer:
   no_train: false   # true = skip optimization, zero-shot eval the base model
   report_to: wandb  # "none" disables tracking (smoke runs)
   overwrite_ok: false  # allow reusing a non-empty run dir
+  # HF resume from a checkpoint-<step> dir (optimizer, scheduler, RNG, trainer_state).
+  # Keep trainer.epochs = the planned TOTAL so the LR schedule spans all epochs.
+  resume_from_checkpoint: null
+  # End training after this many epochs; the epoch-end checkpoint is still saved.
+  stop_after_epoch: null
   # Per-component grad-norm logging (no-op for non-PE/GT archs).
   gradient_debug: true
   # Free-form passthrough merged LAST into SFTConfig — set ANY SFTConfig /
