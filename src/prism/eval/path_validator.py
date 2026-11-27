@@ -81,10 +81,16 @@ def build_graph(graph_dict: dict, directed: bool = False) -> nx.Graph:
 
 
 _ARROW_CHAIN = re.compile(rf"{_NODE_TOKEN.pattern}(?:\s*->\s*{_NODE_TOKEN.pattern})+")
+# e22 naming schemes (prism.data.name_schemes): bare-integer region names ("17")
+# need a token that may start with a digit. Used only when the graph has such a
+# name, so routes on every earlier eval set parse exactly as before.
+_FREE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_]*")
+_FREE_CHAIN = re.compile(rf"{_FREE_TOKEN.pattern}(?:\s*->\s*{_FREE_TOKEN.pattern})+")
 
 
 def parse_path(
-    text: str, valid_nodes: Optional[set] = None, *, prefer_last: bool = False
+    text: str, valid_nodes: Optional[set] = None, *, prefer_last: bool = False,
+    digit_names: bool = False,
 ) -> List[str]:
     """Extract the ordered route from planner text.
 
@@ -101,10 +107,11 @@ def parse_path(
         return []
     nodes: List[str] = []
     if "->" in text:
-        chains = _ARROW_CHAIN.findall(text)
+        chain_re, tok_re = (_FREE_CHAIN, _FREE_TOKEN) if digit_names else (_ARROW_CHAIN, _NODE_TOKEN)
+        chains = chain_re.findall(text)
         if chains:
             best = chains[-1] if prefer_last else max(chains, key=lambda c: c.count("->"))
-            nodes = _NODE_TOKEN.findall(best)
+            nodes = tok_re.findall(best)
     elif "goto(" in text:
         nodes = _GOTO.findall(text)
     if valid_nodes is not None:
@@ -142,19 +149,20 @@ def validate_path(
     """
     G = build_graph(graph_dict, directed=directed)
     node_set = set(G.nodes)
+    digit = free_region_names(graph_dict) and any(str(n)[:1].isdigit() for n in node_set)
     # Parse without filtering first so hallucinated nodes are visible in the rate.
-    parsed = parse_path(generated_text)
+    parsed = parse_path(generated_text, digit_names=digit)
     from_reasoning = False
     rescued = False
     if not parsed and reasoning_text:
         # Reasoning scan: take the route the model commits to last (no model call).
-        parsed = parse_path(reasoning_text, prefer_last=True)
+        parsed = parse_path(reasoning_text, prefer_last=True, digit_names=digit)
         from_reasoning = bool(parsed)
     if not parsed and rescue_response and _path_rescue_enabled():
         # Gemma rescue: rewrite the route in `a -> b -> c` and re-run NetworkX.
         rescued_route = write_path_with_judge(
             rescue_response, node_set, task=task, start=start, goal=goal)
-        parsed = parse_path(rescued_route, prefer_last=True)
+        parsed = parse_path(rescued_route, prefer_last=True, digit_names=digit)
         rescued = bool(parsed)
     result = {
         "parsed_nodes": parsed,
@@ -406,11 +414,29 @@ _NODE_ID = re.compile(r"[a-z][a-z_]*(?:_\d+)+")
 # ``[u, v]`` / ``(u, v)`` that the planner emits in its ``answer(...)`` — and the
 # pair nodes are often quoted (``['u', 'v']``). Accept all.
 _Q = r"['\"]?"
-_EDGE_STMTS = (
-    re.compile(rf"({_NODE_ID.pattern})\s*<=>\s*({_NODE_ID.pattern})"),
-    re.compile(rf"\[\s*{_Q}({_NODE_ID.pattern}){_Q}\s*,\s*{_Q}({_NODE_ID.pattern}){_Q}\s*\]"),
-    re.compile(rf"\(\s*{_Q}({_NODE_ID.pattern}){_Q}\s*,\s*{_Q}({_NODE_ID.pattern}){_Q}\s*\)"),
-)
+
+
+def _edge_stmts(tok: str):
+    return (
+        re.compile(rf"({tok})\s*<=>\s*({tok})"),
+        re.compile(rf"\[\s*{_Q}({tok}){_Q}\s*,\s*{_Q}({tok}){_Q}\s*\]"),
+        re.compile(rf"\(\s*{_Q}({tok}){_Q}\s*,\s*{_Q}({tok}){_Q}\s*\)"),
+    )
+
+
+_EDGE_STMTS = _edge_stmts(_NODE_ID.pattern)
+# e22 naming schemes: regions named "17" / "qxv" / "C14" (see free_region_names).
+_FREE_EDGE_STMTS = _edge_stmts(rf"(?<![\w]){_FREE_TOKEN.pattern}(?![\w])")
+
+
+def free_region_names(graph_dict: dict) -> bool:
+    """True iff the graph has regions and NONE is ``_NODE_ID``-shaped: a graph
+    renamed by an e22 naming scheme (prism.data.name_schemes: number / random /
+    code). Every earlier eval set has ``_NODE_ID`` region names (a few graphs mix
+    in ``*_alt_<k>`` names, which must keep the old parse), so the free-name
+    parsing below never fires on them."""
+    regions = [r["name"] for r in graph_dict.get("regions", [])]
+    return bool(regions) and not any(_NODE_ID.fullmatch(r) for r in regions)
 _VIA = re.compile(
     r"(?:\bvia\b|\bthrough\b|passing\s+through|going\s+through|by\s+way\s+of|crossing)"
     # stop before any clause that merely *describes* the route ("stating ...",
@@ -444,11 +470,12 @@ def _ordered_subseq(sub: List[str], seq: List[str]) -> bool:
     return all(any(x == s for x in it) for s in sub)
 
 
-def parse_edges(text: str, valid_nodes: Optional[set] = None) -> set:
+def parse_edges(text: str, valid_nodes: Optional[set] = None, *, free_names: bool = False) -> set:
     """Undirected edges stated in ``text`` (``u <=> v``, ``[u, v]`` or ``(u, v)``)
-    as frozenset pairs. Self-loops (``u == v``) are dropped."""
+    as frozenset pairs. Self-loops (``u == v``) are dropped. ``free_names``: node
+    tokens need not be ``_NODE_ID``-shaped (graphs where :func:`free_region_names`)."""
     out = set()
-    for pat in _EDGE_STMTS:
+    for pat in (_FREE_EDGE_STMTS if free_names else _EDGE_STMTS):
         for u, v in pat.findall(text or ""):
             if u != v and (valid_nodes is None or (u in valid_nodes and v in valid_nodes)):
                 out.add(frozenset((u, v)))
@@ -474,10 +501,20 @@ def derive_targets(graph_dict: dict, *, init_node, answer, criterion, task):
             host[b] = a
     nodes = regions | objects
     blob = f"{criterion or ''} || {task or ''}"
+    id_re = _NODE_ID
+    if free_region_names(graph_dict):
+        # e22 naming schemes: free-form region names ("17", "qxv", "C14") are not
+        # _NODE_ID-shaped. Read ids with a free token filtered by node membership,
+        # from the criterion only: the task text renders "region 10" / bare
+        # numbers that would collide with words such as "pallet 1". Path cues
+        # still come from criterion + task. Graphs with _NODE_ID names are
+        # graded exactly as before.
+        id_re = _FREE_TOKEN
+        blob = f"{criterion or ''} ||"
 
     def ids(s):
         seen, out = set(), []
-        for t in _NODE_ID.findall(s or ""):
+        for t in id_re.findall(s or ""):
             if t in nodes and t not in seen:
                 seen.add(t)
                 out.append(t)
@@ -486,9 +523,9 @@ def derive_targets(graph_dict: dict, *, init_node, answer, criterion, task):
     # The answer regex authoritatively names endpoints/waypoints; never treat them
     # as avoided (a criterion can mention an endpoint in a "without using ..." clause).
     ans_ids = [t for t in ids(_strip_regex(answer)) if t != init_node]
-    avoid = {t for span in _AVOID.findall(blob) for t in _NODE_ID.findall(span) if t in nodes}
+    avoid = {t for span in _AVOID.findall(blob) for t in id_re.findall(span) if t in nodes}
     avoid -= set(ans_ids) | ({init_node} if init_node else set())
-    waypoints = [t for span in _VIA.findall(blob) for t in _NODE_ID.findall(span)
+    waypoints = [t for span in _VIA.findall(blob) for t in id_re.findall(span)
                  if t in nodes and t != init_node and t not in avoid]
     waypoints = list(dict.fromkeys(waypoints))  # de-dup, keep order
 
@@ -503,7 +540,8 @@ def derive_targets(graph_dict: dict, *, init_node, answer, criterion, task):
     goal = region_refs[-1] if region_refs else (host.get(object_refs[0]) if object_refs else None)
     waypoints = [w for w in waypoints if w != goal]  # the goal is never a waypoint
     required_edges = [frozenset((host[o], o)) for o in object_refs if o in host]
-    kind = "path" if (_PATH_CUE.search(blob) or waypoints or len(region_refs) >= 2) else "edges"
+    cue_blob = f"{criterion or ''} || {task or ''}"
+    kind = "path" if (_PATH_CUE.search(cue_blob) or waypoints or len(region_refs) >= 2) else "edges"
     return goal, waypoints, sorted(avoid), required_edges, kind
 
 
@@ -555,7 +593,8 @@ def validate_structured(
         reasoning_text=full_response,
         rescue_response=(full_response if kind == "path" else None), task=task)
     parsed = m["parsed_nodes"]
-    stated = parse_edges(generated_text, set(build_graph(graph_dict, directed=directed).nodes))
+    stated = parse_edges(generated_text, set(build_graph(graph_dict, directed=directed).nodes),
+                         free_names=free_region_names(graph_dict))
     # A containment edge counts as present if stated (`u <=> v`) OR traversed
     # (a reach-object route ends goal_region→object, expressing containment implicitly).
     path_edges = {frozenset((parsed[k], parsed[k + 1])) for k in range(len(parsed) - 1)}

@@ -17,6 +17,7 @@ from prism.training.trainers import (  # noqa: F401
 from prism.models import architectures
 from prism.models import gnn_llm
 from prism.models import loaders as model_loaders
+from prism.training import warm_start
 
 import json
 
@@ -147,6 +148,26 @@ def train_model(config: omegaconf.DictConfig):
         raise ValueError(
             "init_pe_from / init_lora_from are only supported for graph architectures."
         )
+    # e22 warm start: a finished run dir's LoRA (+ graph modules) as the init of a
+    # NEW run — fresh optimizer / LR schedule / step count (see training/warm_start.py).
+    init_from = config.trainer.get("init_from")
+    init_src_tc, init_gnn_loaded = None, []
+    if init_from:
+        init_src_tc = warm_start.check_files(init_from, config.gnn.arch)
+        if config.trainer.resume_from_checkpoint:
+            raise ValueError("trainer.init_from (weights only, fresh optimizer) and "
+                             "trainer.resume_from_checkpoint (HF resume) are exclusive.")
+        if config.trainer.init_pe_from:
+            raise ValueError("trainer.init_from already loads the graph modules; "
+                             "unset trainer.init_pe_from.")
+        if config.trainer.init_lora_from not in (None, init_from):
+            raise ValueError(
+                f"trainer.init_from={init_from} would attach its own LoRA, but "
+                f"trainer.init_lora_from={config.trainer.init_lora_from} names another "
+                "adapter (set STAGE1_LORA=$INIT_FROM).")
+        if config.trainer.freeze_lora:
+            raise ValueError("trainer.init_from trains the carried adapter; freeze_lora "
+                             "is not supported with it.")
     # Load the pretrained PE encoder first; a later init_pe_from carry (stage 2/3)
     # overwrites the whole pe_model, including this submodule.
     if config.gnn.arch in _PSI_PRODUCER_ARCHS and config.gnn.pe_gt_from:
@@ -156,7 +177,13 @@ def train_model(config: omegaconf.DictConfig):
         model_loaders.load_pe_weights_into(
             model, config.trainer.init_pe_from, config.gnn.arch
         )
-    attach_existing_adapter = config.trainer.init_lora_from is not None
+    if init_from and config.gnn.arch == "learnable_graph_mask":
+        # Same fail-loud load set as the eval reload; overwrites the navigator PE
+        # loaded above (pe_model is loaded strict, whole).
+        init_gnn_loaded = model_loaders.load_mask_llm_weights(
+            model, init_from, model_loaders.load_gnn_config(init_from))
+    lora_from = init_from or config.trainer.init_lora_from
+    attach_existing_adapter = lora_from is not None
     if config.trainer.freeze_lora and not attach_existing_adapter:
         # freeze_lora is implemented via PeftModel.from_pretrained(is_trainable=...), so it
         # has no effect on a FRESH adapter. Silently training the LoRA of a run configured
@@ -167,7 +194,7 @@ def train_model(config: omegaconf.DictConfig):
             "there is nothing to freeze and the LoRA would train regardless.")
     if attach_existing_adapter:
         model = PeftModel.from_pretrained(
-            model, config.trainer.init_lora_from, is_trainable=not config.trainer.freeze_lora
+            model, lora_from, is_trainable=not config.trainer.freeze_lora
         )
         if config.trainer.gradient_checkpointing and not config.trainer.freeze_lora:
             # Replicate TRL's get_peft_model behavior so LoRA gradients flow back
@@ -175,7 +202,7 @@ def train_model(config: omegaconf.DictConfig):
             model.enable_input_require_grads()
         print(
             f"[multistage] attached {'frozen' if config.trainer.freeze_lora else 'trainable'} "
-            f"LoRA adapter from {config.trainer.init_lora_from}"
+            f"LoRA adapter from {lora_from}"
         )
 
     train_dataset, eval_dataset = data.load_and_split_dataset(config.data, tokenizer)
@@ -315,6 +342,8 @@ def train_model(config: omegaconf.DictConfig):
             # plain mask and silently ignores the checkpointed module weights (the
             # e17 SFT pf runs 7639051-53 were evaluated that way — pf was SFT-inert,
             # so no result changed, but the hole is real). Record every switch.
+            # Warm-start provenance (not read back by loaders).
+            **({"init_from": init_from} if init_from else {}),
             **({k: config.gnn[k] for k in (
                 "post_fusion", "post_fusion_layer_scope",
                 "post_fusion_hop_mode", "post_fusion_hop_k",
@@ -352,7 +381,9 @@ def train_model(config: omegaconf.DictConfig):
             model=model,
             data_collator=collator,
             processing_class=tokenizer,
-            peft_config=lora_config,
+            # init_from attached the carried adapter already (init_lora_from is
+            # rejected above for this non-graph branch, so only init_from runs differ).
+            peft_config=None if init_from else lora_config,
             train_dataset=train_dataset,
             eval_dataset=eval_dataset,
             args=sft_args,
@@ -363,9 +394,18 @@ def train_model(config: omegaconf.DictConfig):
                 "spine_tools": config.data.spine_tools,
                 "icl_examples": config.data.icl_examples,
                 "response_format": config.data.response_format,
+                **({"init_from": init_from} if init_from else {}),
             },
             loss_target=config.trainer.loss_target,
         )
+    if init_from:
+        if is_graph_arch:
+            for k in warm_start.check_gnn_config(init_src_tc, gnn_config):
+                print(f"[init_from] gnn config key on one side only: {k}")
+        # Every trainable tensor must come from the source run (graph arch: strict).
+        warm_start.report(
+            warm_start.coverage(trainer.model, init_from, init_gnn_loaded),
+            init_from, strict=is_graph_arch)
 
     # Log all training config parameters to wandb
     if wandb.run is not None:

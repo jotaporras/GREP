@@ -386,6 +386,10 @@ trainer:
   freeze_pe: false
   init_lora_from: null
   init_pe_from: null
+  # e22 warm start: a finished run dir (LoRA + gnn_weights.pt for graph archs) as the
+  # init of a NEW run (fresh optimizer / schedule; not resume_from_checkpoint).
+  # Supported: gnn.arch=llm and learnable_graph_mask. See training/warm_start.py.
+  init_from: null
   # "all" | "responses" (assistant-only) | "edge_list". edge_list REQUIRES
   # data.text_edge_list=present.
   loss_target: responses

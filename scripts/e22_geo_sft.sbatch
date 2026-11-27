@@ -43,6 +43,15 @@
 # Submit:  ARM=hop_depth  sbatch scripts/e22_geo_sft.sbatch
 #          ARM=text_edges sbatch scripts/e22_geo_sft.sbatch
 #          ARM=greg       sbatch scripts/e22_geo_sft.sbatch
+#
+# Warm start (e22 naming schemes): INIT_FROM=<finished run dir> loads its LoRA
+# (+ gnn_weights.pt for greg) as the init of a NEW run, fresh optimizer and LR
+# schedule (trainer.init_from; not RESUME_FROM). LR sets the peak learning rate
+# (default 2.5e-4). TRAIN_FRACTION<1 (DATASET=geo_v2_schemes only) trains on a
+# seeded subset of whole graphs, stratified by naming scheme and graph size
+# (SUBSET_SEED); built once in this job under $PROJ/data/n_geo_v2_schemes/.
+# SAVE_STEPS=<n> adds a step-based save every n optimizer steps (default: one
+# save per epoch; save_total_limit 1 keeps only the newest).
 
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$(dirname "$0")/..}"
@@ -63,6 +72,17 @@ if [[ "$MODEL" == "google/gemma-4-31B-it" ]]; then
 else
   STAGE1_LORA="${STAGE1_LORA:?MODEL=$MODEL needs its own STAGE1_LORA}"
 fi
+INIT_FROM=${INIT_FROM:-null}
+if [[ "$INIT_FROM" != null ]]; then
+  need=(train_config.json adapter_config.json adapter_model.safetensors)
+  [[ "$ARM" == text_edges ]] || need+=(gnn_weights.pt)
+  for f in "${need[@]}"; do
+    test -f "$INIT_FROM/$f" || { echo "INIT_FROM=$INIT_FROM is missing $f"; exit 2; }
+  done
+  # The graph arms attach their LoRA via trainer.init_lora_from=$STAGE1_LORA;
+  # train_v3 requires it to equal trainer.init_from.
+  STAGE1_LORA=$INIT_FROM
+fi
 case "$DATASET" in
   # geo_v1 = BSP floor-plan skeletons, 40-130 regions, robot-scale long-hop
   # routes (e22_geo_v1_generate.sbatch + e21_merge_shards.py).
@@ -75,7 +95,11 @@ case "$DATASET" in
   # geo_v2_mix = the geo_v2 graphs and per-size totals, route types in thirds
   # (direct / avoid / via), avoid mostly detour (scripts/e22_geo_v2_local.sh mix).
   geo_v2_mix) DATA_SPLIT=${DATA_SPLIT:-$PROJ/data/n_geo_v2_mix/split} ;;
-  *) echo "unknown DATASET=$DATASET (geo_v1|geo_v2|geo_v2_mix)"; exit 2 ;;
+  # geo_v2_schemes = geo_v2_mix rows with a per-graph region naming scheme
+  # (50% descriptive, 12.5% each shuffled / region_n / number / random;
+  # scripts/e22_geo_v2_schemes.py, scripts/e22_geo_v2_schemes.sbatch).
+  geo_v2_schemes) DATA_SPLIT=${DATA_SPLIT:-$PROJ/data/n_geo_v2_schemes/split} ;;
+  *) echo "unknown DATASET=$DATASET (geo_v1|geo_v2|geo_v2_mix|geo_v2_schemes)"; exit 2 ;;
 esac
 EVAL_GRAPHS=${EVAL_GRAPHS:-$PROJ/data/n_60_vllm_v3/gen/nav_n60_gemma_data/split/test_graphs}
 
@@ -96,6 +120,12 @@ RESUME_FROM=${RESUME_FROM:-null}
 STOP_AFTER_EPOCH=${STOP_AFTER_EPOCH:-null}
 OVERWRITE_OK=${OVERWRITE_OK:-false}
 [[ "$RESUME_FROM" == null || -f "$RESUME_FROM/trainer_state.json" ]] || { echo "bad RESUME_FROM=$RESUME_FROM"; exit 2; }
+[[ "$INIT_FROM" == null || "$RESUME_FROM" == null ]] || { echo "INIT_FROM and RESUME_FROM are exclusive"; exit 2; }
+LR=${LR:-0.00025}
+TRAIN_FRACTION=${TRAIN_FRACTION:-1.0}
+SUBSET_SEED=${SUBSET_SEED:-20261126}
+SAVE_ARGS=()
+[[ -z "${SAVE_STEPS:-}" ]] || SAVE_ARGS=(+trainer.sft.save_strategy=steps +trainer.sft.save_steps="$SAVE_STEPS")
 
 export WANDB_ENTITY=${WANDB_ENTITY:-alelab}
 # gemma-4-31B-it lives under $ALELAB/.cache/huggingface, not the older hf_cache dir.
@@ -113,6 +143,14 @@ export PRISM_DISABLE_SPINE_TOOLS=1
 export PRISM_EVAL_MAX_NEW_TOKENS=${PRISM_EVAL_MAX_NEW_TOKENS:-512}
 
 test -f "$DATA_SPLIT/formatted_all_new__train.json" || { echo "missing $DATA_SPLIT/formatted_all_new__train.json"; exit 2; }
+if [[ "$TRAIN_FRACTION" != 1 && "$TRAIN_FRACTION" != 1.0 ]]; then
+  [[ "$DATASET" == geo_v2_schemes ]] || { echo "TRAIN_FRACTION needs DATASET=geo_v2_schemes (its manifest)"; exit 2; }
+  # CPU-only, seconds; runs here on the compute node. Reuses an identical subset.
+  SUB=$PROJ/data/n_geo_v2_schemes/subset_f${TRAIN_FRACTION}_s${SUBSET_SEED}
+  python scripts/e22_geo_v2_schemes.py subset --src "$DATA_SPLIT" --out "$SUB" \
+      --fraction "$TRAIN_FRACTION" --seed "$SUBSET_SEED"
+  DATA_SPLIT=$SUB
+fi
 test -d "$EVAL_GRAPHS" || { echo "missing $EVAL_GRAPHS"; exit 2; }
 
 # Arm tables: e18_arms.sh supplies mask_a + text_edges, e19_arms.sh the hop overlay,
@@ -128,7 +166,7 @@ case "$ARM" in
   *) echo "unknown ARM=$ARM (hop_depth|text_edges|greg|greg_a)"; exit 2 ;;
 esac
 
-echo "[$(date --iso-8601=seconds)] $RUN_NAME arm=$ARM model=$MODEL data=$DATA_SPLIT eval=$EVAL_GRAPHS max_len=$MAX_SEQ_LENGTH epochs=$EPOCHS tag=$TAG resume=$RESUME_FROM stop=$STOP_AFTER_EPOCH"
+echo "[$(date --iso-8601=seconds)] $RUN_NAME arm=$ARM model=$MODEL data=$DATA_SPLIT eval=$EVAL_GRAPHS max_len=$MAX_SEQ_LENGTH epochs=$EPOCHS tag=$TAG resume=$RESUME_FROM stop=$STOP_AFTER_EPOCH init_from=$INIT_FROM lr=$LR train_fraction=$TRAIN_FRACTION save_steps=${SAVE_STEPS:-epoch}"
 echo "=== python: $(which python) ==="
 
 srun python -m prism.training.train_v3 \
@@ -142,8 +180,9 @@ srun python -m prism.training.train_v3 \
     data.max_seq_length="$MAX_SEQ_LENGTH" \
     data.spine_tools=none data.icl_examples=0 \
     trainer.freeze_lora=false trainer.freeze_pe=false \
-    trainer.learning_rate=0.00025 trainer.epochs="$EPOCHS" trainer.max_steps="$MAX_STEPS" \
-    +trainer.sft.save_total_limit=1 \
+    trainer.learning_rate="$LR" trainer.epochs="$EPOCHS" trainer.max_steps="$MAX_STEPS" \
+    +trainer.sft.save_total_limit=1 "${SAVE_ARGS[@]}" \
+    trainer.init_from="$INIT_FROM" \
     trainer.checkpoint_dir="$CHECKPOINT_DIR" \
     trainer.resume_from_checkpoint="$RESUME_FROM" \
     trainer.stop_after_epoch="$STOP_AFTER_EPOCH" \

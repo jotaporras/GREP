@@ -436,70 +436,7 @@ def graph_augmented_llm_from_pretrained(
             binding_loss_weight=gnn_cfg.get("binding_loss_weight", 0.1),
             soft_edges=gnn_cfg.get("soft_edges", False),
         )
-        gnn_weights = torch.load(os.path.join(path, "gnn_weights.pt"), map_location="cpu")
-        _load_psi_producer_state(model.pe_model, gnn_weights["pe_model"], path, gnn_cfg)
-
-        def _require(flag: str, keys: tuple):
-            """Fail loud: a checkpoint recording a fusion flag whose weights are
-            absent would silently reload as a zero-gain no-op (= plain mask)."""
-            missing = [k for k in keys if k not in gnn_weights]
-            if missing:
-                raise KeyError(
-                    f"{os.path.join(path, 'gnn_weights.pt')} records "
-                    f"{flag if '=' in flag else flag + '=true'} "
-                    f"but is missing {missing} — the {flag} weights were not "
-                    "checkpointed.")
-
-        if gnn_cfg.get("mask_form", "psi") == "hop_table":
-            # e22: the learned hop levels ARE the mask; reloading them at init
-            # would silently evaluate a different (untrained) mask.
-            _require("mask_form=hop_table", ("mask_level",))
-            model.mask_level.data.copy_(gnn_weights["mask_level"])
-        if gnn_cfg.get("post_fusion", False):
-            _require("post_fusion", ("pf_proj", "pf_norm", "pf_gain"))
-            model.pf_proj.load_state_dict(gnn_weights["pf_proj"])
-            model.pf_norm.load_state_dict(gnn_weights["pf_norm"])
-            model.pf_gain.data.copy_(gnn_weights["pf_gain"])
-            # e19 hop-separated channels ride the post_fusion flag.
-            hop_mode = gnn_cfg.get("post_fusion_hop_mode", "none")
-            if hop_mode != "none":
-                _require(f"post_fusion_hop_mode={hop_mode}", ("pf_ch_gain",))
-                model.pf_ch_gain.data.copy_(gnn_weights["pf_ch_gain"])
-            if hop_mode == "shift":
-                _require("post_fusion_hop_mode=shift", ("pf_hop_gt",))
-                model.pf_hop_gt.load_state_dict(gnn_weights["pf_hop_gt"])
-        if gnn_cfg.get("graph_lora", False):
-            _require("graph_lora", ("glora_gen", "glora_B"))
-            model.glora_gen.load_state_dict(gnn_weights["glora_gen"])
-            model.glora_B.load_state_dict(gnn_weights["glora_B"])
-        if gnn_cfg.get("pointer_fusion", False):
-            _require("pointer_fusion", ("ptr_q", "ptr_gate", "ptr_gain",
-                                        "ptr_scale"))
-            model.ptr_q.load_state_dict(gnn_weights["ptr_q"])
-            model.ptr_gate.load_state_dict(gnn_weights["ptr_gate"])
-            model.ptr_gain.data.copy_(gnn_weights["ptr_gain"])
-            model.ptr_scale.data.copy_(gnn_weights["ptr_scale"])
-        if gnn_cfg.get("cross_fusion", False):
-            _require("cross_fusion", ("xf_ln", "xf_q", "xf_k", "xf_v", "xf_o",
-                                      "xf_gain"))
-            for name in ("xf_ln", "xf_q", "xf_k", "xf_v", "xf_o"):
-                getattr(model, name).load_state_dict(gnn_weights[name])
-            model.xf_gain.data.copy_(gnn_weights["xf_gain"])
-        # e18 node-identity pathways.
-        if gnn_cfg.get("decision_gating", False):
-            _require("decision_gating", ("decision_gain",))
-            model.decision_gain.data.copy_(gnn_weights["decision_gain"])
-        if gnn_cfg.get("struct_keys", False):
-            _require("struct_keys", ("sk_k", "sk_q", "sk_gain"))
-            model.sk_k.load_state_dict(gnn_weights["sk_k"])
-            model.sk_q.load_state_dict(gnn_weights["sk_q"])
-            model.sk_gain.data.copy_(gnn_weights["sk_gain"])
-        if gnn_cfg.get("binding_head", False):
-            _require("binding_head", ("bind_proj",))
-            model.bind_proj.load_state_dict(gnn_weights["bind_proj"])
-        if gnn_cfg.get("soft_edges", False):
-            _require("soft_edges", ("se_mlp",))
-            model.se_mlp.load_state_dict(gnn_weights["se_mlp"])
+        load_mask_llm_weights(model, path, gnn_cfg)
     elif architecture in ("postfusion_graph_llm", "composite_graph_gt"):
         raise ValueError(
             f"architecture {architecture!r} was removed from the codebase (legacy "
@@ -509,6 +446,93 @@ def graph_augmented_llm_from_pretrained(
 
     model.eval()
     return model, tokenizer
+
+
+def load_mask_llm_weights(model, path: str, gnn_cfg: dict) -> list:
+    """Load ``<path>/gnn_weights.pt`` into a built ``LearnableGraphMaskLLM``, fail-loud.
+
+    The one load set for both the eval rebuild (:func:`graph_augmented_llm_from_pretrained`)
+    and the e22 warm start (``trainer.init_from``), so a warm-started run starts
+    from exactly the model the eval scores. Returns the loaded top-level keys
+    (model attribute names, e.g. ``pe_model``, ``mask_level``, ``pf_proj``).
+    """
+    loaded = ["pe_model"]
+    gnn_weights = torch.load(os.path.join(path, "gnn_weights.pt"), map_location="cpu")
+    _load_psi_producer_state(model.pe_model, gnn_weights["pe_model"], path, gnn_cfg)
+
+    def _require(flag: str, keys: tuple):
+        """Fail loud: a checkpoint recording a fusion flag whose weights are
+        absent would silently reload as a zero-gain no-op (= plain mask)."""
+        missing = [k for k in keys if k not in gnn_weights]
+        if missing:
+            raise KeyError(
+                f"{os.path.join(path, 'gnn_weights.pt')} records "
+                f"{flag if '=' in flag else flag + '=true'} "
+                f"but is missing {missing} — the {flag} weights were not "
+                "checkpointed.")
+
+    if gnn_cfg.get("mask_form", "psi") == "hop_table":
+        # e22: the learned hop levels ARE the mask; reloading them at init
+        # would silently evaluate a different (untrained) mask.
+        _require("mask_form=hop_table", ("mask_level",))
+        loaded.extend(("mask_level",))
+        model.mask_level.data.copy_(gnn_weights["mask_level"])
+    if gnn_cfg.get("post_fusion", False):
+        _require("post_fusion", ("pf_proj", "pf_norm", "pf_gain"))
+        loaded.extend(("pf_proj", "pf_norm", "pf_gain"))
+        model.pf_proj.load_state_dict(gnn_weights["pf_proj"])
+        model.pf_norm.load_state_dict(gnn_weights["pf_norm"])
+        model.pf_gain.data.copy_(gnn_weights["pf_gain"])
+        # e19 hop-separated channels ride the post_fusion flag.
+        hop_mode = gnn_cfg.get("post_fusion_hop_mode", "none")
+        if hop_mode != "none":
+            _require(f"post_fusion_hop_mode={hop_mode}", ("pf_ch_gain",))
+            loaded.extend(("pf_ch_gain",))
+            model.pf_ch_gain.data.copy_(gnn_weights["pf_ch_gain"])
+        if hop_mode == "shift":
+            _require("post_fusion_hop_mode=shift", ("pf_hop_gt",))
+            loaded.extend(("pf_hop_gt",))
+            model.pf_hop_gt.load_state_dict(gnn_weights["pf_hop_gt"])
+    if gnn_cfg.get("graph_lora", False):
+        _require("graph_lora", ("glora_gen", "glora_B"))
+        loaded.extend(("glora_gen", "glora_B"))
+        model.glora_gen.load_state_dict(gnn_weights["glora_gen"])
+        model.glora_B.load_state_dict(gnn_weights["glora_B"])
+    if gnn_cfg.get("pointer_fusion", False):
+        _require("pointer_fusion", ("ptr_q", "ptr_gate", "ptr_gain",
+                                    "ptr_scale"))
+        loaded.extend(("ptr_q", "ptr_gate", "ptr_gain", "ptr_scale"))
+        model.ptr_q.load_state_dict(gnn_weights["ptr_q"])
+        model.ptr_gate.load_state_dict(gnn_weights["ptr_gate"])
+        model.ptr_gain.data.copy_(gnn_weights["ptr_gain"])
+        model.ptr_scale.data.copy_(gnn_weights["ptr_scale"])
+    if gnn_cfg.get("cross_fusion", False):
+        _require("cross_fusion", ("xf_ln", "xf_q", "xf_k", "xf_v", "xf_o",
+                                  "xf_gain"))
+        loaded.extend(("xf_ln", "xf_q", "xf_k", "xf_v", "xf_o", "xf_gain"))
+        for name in ("xf_ln", "xf_q", "xf_k", "xf_v", "xf_o"):
+            getattr(model, name).load_state_dict(gnn_weights[name])
+        model.xf_gain.data.copy_(gnn_weights["xf_gain"])
+    # e18 node-identity pathways.
+    if gnn_cfg.get("decision_gating", False):
+        _require("decision_gating", ("decision_gain",))
+        loaded.extend(("decision_gain",))
+        model.decision_gain.data.copy_(gnn_weights["decision_gain"])
+    if gnn_cfg.get("struct_keys", False):
+        _require("struct_keys", ("sk_k", "sk_q", "sk_gain"))
+        loaded.extend(("sk_k", "sk_q", "sk_gain"))
+        model.sk_k.load_state_dict(gnn_weights["sk_k"])
+        model.sk_q.load_state_dict(gnn_weights["sk_q"])
+        model.sk_gain.data.copy_(gnn_weights["sk_gain"])
+    if gnn_cfg.get("binding_head", False):
+        _require("binding_head", ("bind_proj",))
+        loaded.extend(("bind_proj",))
+        model.bind_proj.load_state_dict(gnn_weights["bind_proj"])
+    if gnn_cfg.get("soft_edges", False):
+        _require("soft_edges", ("se_mlp",))
+        loaded.extend(("se_mlp",))
+        model.se_mlp.load_state_dict(gnn_weights["se_mlp"])
+    return loaded
 
 
 def load_navigator_pe_into(model, pe_gt_from: str, semantic_gt_from: str) -> None:
