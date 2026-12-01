@@ -138,14 +138,67 @@ def spanning_tree_plus(candidates: nx.Graph, extra_frac, rng) -> nx.Graph:
     return G
 
 
+def corridor_tree(candidates: nx.Graph, branch, rng) -> nx.Graph:
+    """Corridor tree ("growing tree" maze rule) over the candidate doors.
+
+    Start at a random region with an active list. Each step takes the newest
+    active region with probability 1 - ``branch``, else a random active one,
+    and opens a door to a random unvisited candidate neighbour, which joins
+    the list. A region with no unvisited neighbour leaves the list.
+    ``branch`` = 0 is a depth-first tree (long corridors); 1 is bushy.
+    """
+    root = int(rng.integers(len(candidates)))
+    T = nx.Graph()
+    T.add_nodes_from(candidates.nodes)
+    seen, active = {root}, [root]
+    while active:
+        i = len(active) - 1 if rng.random() >= branch else int(rng.integers(len(active)))
+        v = active[i]
+        nb = [x for x in candidates[v] if x not in seen]
+        if not nb:
+            active.pop(i)
+            continue
+        x = nb[int(rng.integers(len(nb)))]
+        seen.add(x)
+        T.add_edge(v, x)
+        active.append(x)
+    return T
+
+
+def add_short_loop_doors(tree: nx.Graph, candidates: nx.Graph, rate, max_dist, rng) -> nx.Graph:
+    """Short-loop doors: ``round(rate * n)`` extra doors from the shuffled
+    non-tree candidates, only between regions at tree distance <= ``max_dist``
+    (each closes a cycle of at most max_dist + 1 doors). Fewer are added when
+    the plan has fewer such candidates."""
+    k = int(round(rate * len(candidates)))
+    cand = [(a, b) for a, b in candidates.edges if not tree.has_edge(a, b)]
+    rng.shuffle(cand)
+    G = tree.copy()
+    added = 0
+    for a, b in cand:
+        if added >= k:
+            break
+        if nx.shortest_path_length(tree, a, b) <= max_dist:
+            G.add_edge(a, b)
+            added += 1
+    return G
+
+
 def generate_floorplan_graph(n_regions, door_extra, corridor_bias, zone_depth, region_area,
-                             rng, max_retries=100) -> tuple[nx.Graph, dict, dict]:
+                             rng, max_retries=100, door_tree="mst", corridor_branch=0.2,
+                             short_loop_rate=0.1, short_loop_max_dist=3,
+                             ) -> tuple[nx.Graph, dict, dict]:
     """BSP floor plan -> (door graph, room centroids in metres, zone per node).
 
     Candidate doors are shared walls >= MIN_WALL; doors = a random spanning
     tree of the candidates + ``door_extra`` of the rest. A plan whose
     candidate graph is disconnected (a sliver room with no usable wall) is
     redrawn, like generate_region_graph's connectivity retries.
+
+    ``door_tree="corridor"`` (thin, hospital-like plans): doors = a corridor
+    tree (corridor_tree, ``corridor_branch``) + short-loop doors
+    (add_short_loop_doors); ``door_extra`` is ignored. "mst" is the
+    historical rule and draws from ``rng`` exactly as before.
     """
     for _ in range(max_retries):
         rooms = bsp_rooms(n_regions, corridor_bias, zone_depth, rng)
@@ -161,7 +214,11 @@ def generate_floorplan_graph(n_regions, door_extra, corridor_bias, zone_depth, r
         raise RuntimeError(f"no connected floor plan after {max_retries} retries")
     G = nx.Graph()
     G.add_nodes_from(range(len(rooms)))
-    G.add_edges_from(spanning_tree_plus(W, door_extra, rng).edges)
+    if door_tree == "corridor":
+        T = corridor_tree(W, corridor_branch, rng)
+        G.add_edges_from(add_short_loop_doors(T, W, short_loop_rate, short_loop_max_dist, rng).edges)
+    else:
+        G.add_edges_from(spanning_tree_plus(W, door_extra, rng).edges)
 
     # Scale the unit-width plan so the mean room is `region_area` m^2.
     plan_area = 1.0 / PLAN_ASPECT
@@ -324,6 +381,15 @@ def build_spatial_skeleton_json(G, region_coords, zones, objects, object_connect
             "zone_depth": params["zone_depth"],
             "zones": zone_map,
         })
+        # Only corridor mode adds keys, so mst skeletons stay byte-identical.
+        if params.get("door_tree", "mst") == "corridor":
+            metadata.update({
+                "door_tree": "corridor",
+                "corridor_branch": params["corridor_branch"],
+                "short_loop_rate": params["short_loop_rate"],
+                "short_loop_max_dist": params["short_loop_max_dist"],
+                "short_loop_doors": G.number_of_edges() - (len(G) - 1),
+            })
     metadata.update({
         "n_communities": len(set(zones.values())),
         "community_assignments": zone_map,
@@ -361,6 +427,20 @@ def main():
                         help="floorplan/emst: per-graph fraction of the non-tree candidate "
                              "edges added as extra doors is drawn from U[min, max].")
     parser.add_argument("--door-extra-max", type=float, default=0.20)
+    parser.add_argument("--door-tree", choices=("mst", "corridor"), default="mst",
+                        help="floorplan: mst = random spanning tree + --door-extra-* doors "
+                             "(historical, byte-identical); corridor = corridor tree + "
+                             "short-loop doors (thin, hospital-like plans).")
+    parser.add_argument("--corridor-branch-min", type=float, default=0.2,
+                        help="corridor: per-graph branch probability q ~ U[min, max] "
+                             "(0 = depth-first, long corridors; 1 = bushy).")
+    parser.add_argument("--corridor-branch-max", type=float, default=0.2)
+    parser.add_argument("--short-loop-rate-min", type=float, default=0.1,
+                        help="corridor: per-graph short-loop doors per region ~ U[min, max]; "
+                             "replaces --door-extra-* in corridor mode.")
+    parser.add_argument("--short-loop-rate-max", type=float, default=0.1)
+    parser.add_argument("--short-loop-max-dist", type=int, default=3,
+                        help="corridor: a short-loop door joins regions at tree distance <= this.")
     parser.add_argument("--corridor-bias", type=float, default=0.3,
                         help="floorplan: probability that a split above --zone-depth carves "
                              "a corridor room between its halves.")
@@ -386,11 +466,23 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     if args.layout != "sbm":
-        door_extra = float(rng.uniform(args.door_extra_min, args.door_extra_max))
+        corridor = args.door_tree == "corridor"
+        if corridor and args.layout != "floorplan":
+            parser.error("--door-tree corridor needs --layout floorplan")
+        if corridor:
+            # Corridor mode draws q and the short-loop rate in place of door_extra.
+            door_extra = None
+            branch = float(rng.uniform(args.corridor_branch_min, args.corridor_branch_max))
+            loop_rate = float(rng.uniform(args.short_loop_rate_min, args.short_loop_rate_max))
+        else:
+            door_extra = float(rng.uniform(args.door_extra_min, args.door_extra_max))
         if args.layout == "floorplan":
             G, region_coords, zones = generate_floorplan_graph(
                 args.n_regions, door_extra, args.corridor_bias, args.zone_depth,
                 args.region_area, rng,
+                **(dict(door_tree="corridor", corridor_branch=branch,
+                        short_loop_rate=loop_rate, short_loop_max_dist=args.short_loop_max_dist)
+                   if corridor else {}),
             )
         else:
             G, region_coords = generate_emst_graph(args.n_regions, door_extra, args.region_area, rng)
@@ -403,7 +495,7 @@ def main():
         )
         params = {
             "layout": args.layout,
-            "door_extra": round(door_extra, 4),
+            "door_extra": None if corridor else round(door_extra, 4),
             "corridor_bias": args.corridor_bias,
             "zone_depth": args.zone_depth,
             "region_area": args.region_area,
@@ -412,6 +504,13 @@ def main():
             "robot_location": args.robot_location,
             "seed": args.seed,
         }
+        if corridor:
+            params.update({
+                "door_tree": "corridor",
+                "corridor_branch": round(branch, 4),
+                "short_loop_rate": round(loop_rate, 4),
+                "short_loop_max_dist": args.short_loop_max_dist,
+            })
         skeleton = build_spatial_skeleton_json(
             G, region_coords, zones, objects, object_connections,
             args.n_tasks, robot_location, params,
@@ -419,8 +518,10 @@ def main():
         with open(args.output, "w") as f:
             json.dump(skeleton, f, indent=2)
         stats = layout_statistics(G)
+        doors = (f"corridor q {branch:.3f}, short-loop rate {loop_rate:.3f}" if corridor
+                 else f"door_extra {door_extra:.3f}")
         print(f"Generated {args.layout} skeleton: {len(G)} regions, {len(objects)} objects, "
-              f"{skeleton['_metadata']['n_communities']} zones, door_extra {door_extra:.3f}, "
+              f"{skeleton['_metadata']['n_communities']} zones, {doors}, "
               f"degree {stats['mean_degree']:.2f}, diameter {stats['diameter']}")
         print(f"Saved to {args.output}")
         return

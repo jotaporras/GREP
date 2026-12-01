@@ -99,7 +99,11 @@ case "$DATASET" in
   # (50% descriptive, 12.5% each shuffled / region_n / number / random;
   # scripts/e22_geo_v2_schemes.py, scripts/e22_geo_v2_schemes.sbatch).
   geo_v2_schemes) DATA_SPLIT=${DATA_SPLIT:-$PROJ/data/n_geo_v2_schemes/split} ;;
-  *) echo "unknown DATASET=$DATASET (geo_v1|geo_v2|geo_v2_mix|geo_v2_schemes)"; exit 2 ;;
+  # geo_v2_thin = 150 thin (hospital-like) floor plans at 30-60 regions: corridor
+  # tree + short-loop doors, 16 templated tasks per graph (scripts/e22_geo_v2_local.sh
+  # thin; docs/2026-11-30 e22_thin_graph_finetune_pilot.md).
+  geo_v2_thin) DATA_SPLIT=${DATA_SPLIT:-$PROJ/data/n_geo_v2_thin/split} ;;
+  *) echo "unknown DATASET=$DATASET (geo_v1|geo_v2|geo_v2_mix|geo_v2_schemes|geo_v2_thin)"; exit 2 ;;
 esac
 EVAL_GRAPHS=${EVAL_GRAPHS:-$PROJ/data/n_60_vllm_v3/gen/nav_n60_gemma_data/split/test_graphs}
 

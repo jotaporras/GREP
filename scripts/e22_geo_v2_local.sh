@@ -17,6 +17,7 @@
 #   bash scripts/e22_geo_v2_local.sh all     # v1 + train + merge + scale (geo_v2 only)
 #   bash scripts/e22_geo_v2_local.sh mix     # n_geo_v2_mix: 1/3 direct, avoid, via (reads n_geo_v2)
 #   bash scripts/e22_geo_v2_local.sh cscale  # geo_scale_constraints evaluation set
+#   bash scripts/e22_geo_v2_local.sh thin    # n_geo_v2_thin corpus + geo_thin_scale/n0040 (corridor tree)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-python}
@@ -26,6 +27,8 @@ ROOT=$OUT/n_geo_v2
 SCALE=$OUT/geo_scale
 MIX=$OUT/n_geo_v2_mix                  # e22 one-run corpus: direct / avoid / via thirds
 CSCALE=$OUT/geo_scale_constraints      # paired direct / detour-avoid / via eval set
+THIN=$OUT/n_geo_v2_thin                # thin (hospital-like) plans: corridor tree + short-loop doors
+TSCALE=$OUT/geo_thin_scale             # thin evaluation set (geo_scale recipe, corridor flags)
 V1_SRC=${V1_SRC:-outputs/e22_geometric_scale/notebook_data/train}
 VOCAB=${VOCAB:-scripts/e22_template_vocab.json}
 SEED=${SEED:-7}
@@ -56,7 +59,7 @@ skeletons() {  # skeletons <dir> <first seed> <n wanted> <regions>; skips seeds 
     if [[ -f "$f" ]] || $PY scripts/generate_eval_graphs.py --layout floorplan --n-regions "$nr" \
         --door-extra-min 0.05 --door-extra-max 0.20 --corridor-bias 0.3 --zone-depth 3 \
         --region-area 25.0 --robot-location random --object-rate 0.4 --description-prob 0.05 \
-        --n-tasks 16 --seed "$seed" --output "$f" > /dev/null 2>&1; then
+        --n-tasks 16 --seed "$seed" ${DOOR_ARGS:-} --output "$f" > /dev/null 2>&1; then
       have=$((have + 1))
     else
       echo "  seed $seed ($nr regions): generator failed, skipped"
@@ -173,4 +176,39 @@ if [[ $STEP == cscale ]]; then
         --pairs-per-graph "${PAIRS:-3}" --hop-strata "1-6,7-15,16-30,31-999" \
         --named-start-frac 0.5 --start-area-frac 0.46 --seed "$SEED"
     done
+fi
+if [[ $STEP == thin ]]; then
+    # n_geo_v2_thin: 150 thin floor plans at 30-60 regions (docs/2026-11-30
+    # e22_thin_graph_finetune_pilot.md). Corridor tree + short-loop doors instead of
+    # the random spanning tree + random extra doors. Seeds 20001+ (unused elsewhere).
+    DOOR_ARGS="--door-tree corridor --corridor-branch-min 0.1 --corridor-branch-max 0.6 --short-loop-rate-min 0.05 --short-loop-rate-max 0.15 --short-loop-max-dist 3"
+    sh=$THIN/shard0
+    seed=20001
+    for sc in 30:40 40:40 50:35 60:35; do
+      skeletons "$sh/$SKEL_SUB" "$seed" "${sc#*:}" "${sc%%:*}"
+      seed=$((seed + 1000))
+    done
+    # Names from the templated populate (its tasks are discarded), then geo_v2_mix
+    # route types (retask, shard4 weights) with the large-graph hop weights.
+    $PY scripts/e22_template_populate.py populate --vocab "$VOCAB" \
+      --skeleton-dir "$sh/$SKEL_SUB" --out-dir "$sh/named_graphs" \
+      --n-tasks 16 --hop-weights "$LARGE_HOP_WEIGHTS" $ROLE_ARGS --seed "$SEED"
+    $PY scripts/e22_template_populate.py retask --vocab "$VOCAB" \
+      --populated-dir "$sh/named_graphs" --skeleton-dir "$sh/$SKEL_SUB" \
+      --out-dir "$sh/$RUN_SUB/populated_graphs" --n-tasks 16 --hop-weights "$LARGE_HOP_WEIGHTS" \
+      --role-mix "${THIN_ROLE_MIX:-direct:1,avoid:1.5,via:1.2}" \
+      --named-start-frac 0.5 --start-area-frac 0.46 --object-goal-frac 0.5 \
+      --detour-frac "${DETOUR_FRAC:-0.8}" --max-hops 40 --seed "$SEED"
+    n=$(ls "$sh/$SKEL_SUB" | wc -l | tr -d ' ')
+    NT=16 rollouts_and_split "$sh" $(printf '%03d ' $((n - 2)) $((n - 1)))
+    mkdir -p "$THIN/split"
+    cp "$sh/$RUN_SUB/split/formatted_all_new__train.json" "$sh/$RUN_SUB/split/formatted_all_new__val.json" "$THIN/split/"
+    # geo_thin_scale/n0040: as the scale step's n0040, corridor flags, seeds 25001+.
+    d=$TSCALE/n0040
+    skeletons "$d/skeletons" 25001 8 40
+    $PY scripts/e22_template_populate.py populate --vocab "$VOCAB" \
+      --skeleton-dir "$d/skeletons" --out-dir "$d/test_graphs" --n-tasks 6 \
+      --hop-strata "1-6,7-15,16-30,31-999" $ROLE_ARGS --seed "$SEED"
+    rm -f "$d"/test_graphs/graph_gen_*.json
+    mv "$d/test_graphs/longhop_manifest.json" "$d/longhop_manifest.json"
 fi

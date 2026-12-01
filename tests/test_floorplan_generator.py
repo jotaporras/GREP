@@ -130,3 +130,78 @@ class TestCli:
         extra = self.N60 if config == "n60" else ()
         out = _run(tmp_path, f"{config}_{seed}", "--seed", str(seed), *extra)
         assert hashlib.md5(out.read_bytes()).hexdigest() == self.SBM_BASELINE[(config, seed)]
+
+    # md5 of floorplan skeletons written by the script before --door-tree
+    # existed (geo_v2 shard4 flags, seeds 6001 / 7003; files on disk under
+    # outputs/e22_geometric_scale/geo_v2_local/n_geo_v2/shard4/).
+    GEO_V2_FLAGS = ("--layout", "floorplan", "--door-extra-min", "0.05", "--door-extra-max", "0.20",
+                    "--corridor-bias", "0.3", "--zone-depth", "3", "--region-area", "25.0",
+                    "--robot-location", "random", "--object-rate", "0.4",
+                    "--description-prob", "0.05", "--n-tasks", "16")
+    FLOORPLAN_BASELINE = {
+        (6001, 40): "9181c5cdc09a3b7189744023260b64df",
+        (7003, 70): "1a2c70af9bf39bf28e387afab1792182",
+    }
+
+    @pytest.mark.parametrize("seed,n_regions", sorted(FLOORPLAN_BASELINE))
+    def test_floorplan_default_door_tree_byte_identical(self, tmp_path, seed, n_regions):
+        for extra in ((), ("--door-tree", "mst")):
+            out = _run(tmp_path, f"fp_{seed}_{len(extra)}", *self.GEO_V2_FLAGS,
+                       "--n-regions", str(n_regions), "--seed", str(seed), *extra)
+            assert hashlib.md5(out.read_bytes()).hexdigest() == \
+                self.FLOORPLAN_BASELINE[(seed, n_regions)]
+
+    def test_corridor_metadata(self, tmp_path):
+        out = _run(tmp_path, "corr", "--layout", "floorplan", "--n-regions", "40",
+                   "--door-tree", "corridor", "--corridor-branch-min", "0.1",
+                   "--corridor-branch-max", "0.6", "--short-loop-rate-min", "0.05",
+                   "--short-loop-rate-max", "0.15", "--seed", "7")
+        meta = json.loads(out.read_text())["_metadata"]
+        assert meta["door_tree"] == "corridor" and meta["door_extra"] is None
+        assert 0.1 <= meta["corridor_branch"] <= 0.6
+        assert 0.05 <= meta["short_loop_rate"] <= 0.15
+        assert meta["short_loop_max_dist"] == 3
+        assert meta["short_loop_doors"] == round(meta["short_loop_rate"] * 40)
+
+
+def _corridor_draw(seed, n_regions, branch=0.2, rate=0.1, max_dist=3):
+    return geg.generate_floorplan_graph(
+        n_regions, None, 0.3, 3, 25.0, np.random.default_rng(seed), door_tree="corridor",
+        corridor_branch=branch, short_loop_rate=rate, short_loop_max_dist=max_dist)[0]
+
+
+class TestCorridorDoors:
+    @pytest.mark.parametrize("n_regions", [30, 40, 60])
+    def test_connected_tree_plus_k(self, n_regions):
+        for seed in range(10):
+            G = _corridor_draw(seed, n_regions)
+            assert G.number_of_nodes() == n_regions and nx.is_connected(G)
+            # n - 1 tree doors + k short-loop doors (k = round(rate * n) when the
+            # plan has enough short candidates; never more).
+            k = G.number_of_edges() - (n_regions - 1)
+            assert 0 <= k <= round(0.1 * n_regions)
+
+    def test_short_loop_doors_close_short_tree_paths(self):
+        for seed in range(10):
+            rng = np.random.default_rng(seed)
+            rooms = geg.bsp_rooms(40, 0.3, 3, rng)
+            W = nx.Graph()
+            W.add_nodes_from(range(len(rooms)))
+            W.add_edges_from((i, j) for i in range(len(rooms)) for j in range(i + 1, len(rooms))
+                             if geg._shared_wall(rooms[i], rooms[j]) >= geg.MIN_WALL)
+            if not nx.is_connected(W):
+                continue
+            T = geg.corridor_tree(W, 0.3, rng)
+            assert nx.is_tree(T) and all(W.has_edge(*e) for e in T.edges)
+            G = geg.add_short_loop_doors(T, W, 0.15, 3, rng)
+            extra = [e for e in G.edges if not T.has_edge(*e)]
+            assert len(extra) == G.number_of_edges() - (len(G) - 1)
+            for a, b in extra:
+                assert W.has_edge(a, b)
+                assert nx.shortest_path_length(T, a, b) <= 3
+
+    def test_depth_first_is_thinner_than_mst(self):
+        seeds = range(20)
+        d_corr = [nx.diameter(_corridor_draw(s, 40, branch=0.0)) for s in seeds]
+        d_mst = [geg.layout_statistics(_cli_draw(s, 40)[0])["diameter"] for s in seeds]
+        assert np.median(d_corr) > np.median(d_mst)
