@@ -2,14 +2,15 @@
 
 ## 1. State
 
-- The fine-tune job and 16 evaluation jobs are submitted on betty (2026-11-30, 19:57 EST). The training job and the "before" job started at 19:57:51. Job IDs are in section 9.
+- Verdict: the pilot did not help. Hospital accuracy is flat, and accuracy on 400-region floor plans fell from 60% to 35% (section 11).
+- All 17 betty jobs are COMPLETED (2026-11-30, 19:57 to 21:57 EST). Job IDs are in section 9.
 - The code is in commit `b289644` on `feature/final_experiments`. origin and betty have it.
 - The generator has two new door rules: "corridor tree" and "short-loop doors".
 - The training corpus `geo_v2_thin` is on the Mac and on betty. It has 2,368 train and 32 validation conversations.
 - The test set `geo_thin_scale/n0040` is on the Mac and on betty. It has 8 graphs x 6 tasks.
 - The graph shape of the corpus matches the hospital (section 4).
-- The task mix does NOT match `geo_v2_mix`. It is 75% direct, not thirds (section 4.3). Two constraint sets are in the evaluation list to measure the effect.
-- Next step: wait for the jobs, copy the results to the Mac, fill the "after" column in section 6.3.
+- The task mix does NOT match `geo_v2_mix`. It is 75% direct, not thirds (section 4.3).
+- The "after" results are on betty only. They are not yet copied to the Mac.
 
 ## 2. Why
 
@@ -272,23 +273,23 @@ Existing results:
 
 | set | n (tasks) | before, accuracy | after, accuracy | source of "before" |
 |---|---|---|---|---|
-| `hosp_base` | 120 | 88% | TODO | `diag_names/tally.py`, Mac, 2026-11-30 |
-| `hosp_named_shuffled` | 60 | 95% | TODO | same |
-| `hosp_named_goal` | 120 | 91% | TODO | same |
-| `hosp_obj_hint` | 120 | 90% | TODO | same |
-| `hosp_number` | 60 | 92% | TODO | same |
-| `hosp_random` | 60 | 85% | TODO | same |
-| `hosp_code` | 60 | 92% | TODO | same |
-| `hosp_prefix_alt` | 60 | 92% | TODO | same |
-| hospital set C | 138 | 87% | TODO | project notes, not re-tallied |
-| `geo_scale` n0040 | 48 | 96% | TODO | `tally.py` paired table |
-| `geo_scale` n0130 | 48 | 88% | TODO | `tally.py` paired table |
-| `geo_scale` n0400 | 48 | 60% | TODO | project notes, not re-tallied |
-| `geo_scale_constraints` n0040 | TODO | TODO | TODO | results exist on betty, not tallied yet |
-| `geo_scale_constraints` n0130 | TODO | TODO | TODO | results exist on betty, not tallied yet |
-| `geo_thin_scale` n0040 | 48 | TODO (job 11414127) | TODO | new job |
+| `hosp_base` | 120 | 88% | 84% | `diag_names/tally.py`, Mac, 2026-11-30 |
+| `hosp_named_shuffled` | 60 | 95% | 100% | same |
+| `hosp_named_goal` | 120 | 91% | 90% | same |
+| `hosp_obj_hint` | 120 | 90% | 90% | same |
+| `hosp_number` | 60 | 92% | 100% | same |
+| `hosp_random` | 60 | 85% | 80% | same |
+| `hosp_code` | 60 | 92% | 95% | same |
+| `hosp_prefix_alt` | 60 | 92% | 93% | same |
+| hospital set C | 138 | 87% | 86% | project notes, not re-tallied |
+| `geo_scale` n0040 | 48 | 96% | 100% | `tally.py` paired table |
+| `geo_scale` n0130 | 48 | 88% | 90% | `tally.py` paired table |
+| `geo_scale` n0400 | 48 | 60% | 35% | Mac copy of the betty results, tallied 2026-11-30 |
+| `geo_scale_constraints` n0040 | 69 | 97% | 94% | Mac copy of the betty results, tallied 2026-11-30 |
+| `geo_scale_constraints` n0130 | 72 | 89% | 71% | Mac copy of the betty results, tallied 2026-11-30 |
+| `geo_thin_scale` n0040 | 48 | 100% | 96% | job 11414127 |
 
-Tally with `outputs/e22_geometric_scale/diag_names/tally.py thin=<run>` after an rsync of the results to the Mac.
+The "after" column comes from the `TOTAL` line of each job log on betty (`$PROJ/slurm-thin-<set>-<job>.out`). A paired tally per task is not done yet. For it, rsync the results to the Mac and run `outputs/e22_geometric_scale/diag_names/tally.py thin=<run>`.
 
 ## 7. Where things run
 
@@ -346,8 +347,8 @@ Submitted 2026-11-30 19:57 EST from the betty login node, at commit `b289644`. J
 
 - Run dir: `$PROJ/outputs/e22_geometric_scale/e22_geo_thin_greg_ws_6xyxobox`.
 - Training log: `$PROJ/slurm-e22-geo-thin-ft-11414126.out`.
-- The 15 "after" jobs wait on `afterok:11414126`. If the training job fails or times out, SLURM cancels them.
-- First check after the training job starts: the run dir name must end in `6xyxobox`. If it does not, the "after" jobs fail at once on a missing `train_config.json`. Resubmit them with the real run dir.
+- Final state: all 17 jobs COMPLETED. Training took 38 min 15 s (19:57:51 to 20:36:06). The "after" jobs ran from 21:38 to 21:57.
+- The `WANDB_RUN_ID` mechanism worked: the run dir ends in `6xyxobox`.
 
 ## 10. Open questions
 
@@ -355,4 +356,26 @@ Submitted 2026-11-30 19:57 EST from the betty login node, at commit `b289644`. J
 - Loss on large graphs is unmeasured until the `geo_scale` n0400 evaluation finishes.
 - The corpus uses one naming scheme (descriptive templated names).
 - The target is one building. A match on its shape may not carry over to other buildings.
-- The `WANDB_RUN_ID` mechanism (section 6.1) is not yet confirmed on betty. The training log will show it.
+- Not done: a paired per-task tally, and a split of the constraint sets by route type (avoid, via).
+
+## 11. Results (2026-11-30)
+
+The fine-tuned model is `e22_geo_thin_greg_ws_6xyxobox`. "Before" is its warm start `e22a_grep__lg` (`k54eyujs`). The full table is in section 6.3.
+
+| group | n (tasks) | before, accuracy | after, accuracy |
+|---|---|---|---|
+| 8 hospital name variants, pooled | 660 | 90.3% | 90.6% |
+| hospital set C | 138 | 87.0% | 86.2% |
+| `geo_thin_scale` n0040 | 48 | 100.0% | 95.8% |
+| `geo_scale` n0040 | 48 | 95.8% | 100.0% |
+| `geo_scale` n0130 | 48 | 87.5% | 89.6% |
+| `geo_scale` n0400 | 48 | 60.4% | 35.4% |
+| `geo_scale_constraints` n0040 | 69 | 97.1% | 94.2% |
+| `geo_scale_constraints` n0130 | 72 | 88.9% | 70.8% |
+
+- The hospital did not move. The pooled change is 2 tasks of 660. The single variants move by -5 to +8 points in both directions.
+- The warm start already solved the thin test set (100%, n=48). Thin floor plans from this generator do not reproduce the hospital failures.
+- Large graphs lost accuracy: 60.4% to 35.4% at 400 regions. The corpus has only 30-60 regions.
+- Constraint tasks lost accuracy at 130 regions: 88.9% to 70.8%. The corpus is 75% direct, so this was the expected risk (section 4.3). The split by route type is not tallied.
+- In-memory test metric at the end of the training run, set A: 96.4% (n=84).
+- These are single runs. The eval noise of earlier grep runs was about 7% of tasks from run to run.
