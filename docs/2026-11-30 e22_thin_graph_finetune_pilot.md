@@ -2,7 +2,7 @@
 
 ## 1. State
 
-- The fine-tune job and 16 evaluation jobs are submitted on betty (2026-11-30, about 20:30 EST). All are pending. Job IDs are in section 9.
+- The fine-tune job and 16 evaluation jobs are submitted on betty (2026-11-30, 19:57 EST). The training job and the "before" job started at 19:57:51. Job IDs are in section 9.
 - The code is in commit `b289644` on `feature/final_experiments`. origin and betty have it.
 - The generator has two new door rules: "corridor tree" and "short-loop doors".
 - The training corpus `geo_v2_thin` is on the Mac and on betty. It has 2,368 train and 32 validation conversations.
@@ -330,7 +330,7 @@ ssh betty 'tail -5 /vast/projects/aribeiro/alelab/jporras/GREP-PRISM/slurm-e22-g
 
 ## 9. Job IDs
 
-Submitted 2026-11-30 about 20:30 EST from the betty login node, at commit `b289644`. State at submission: all pending.
+Submitted 2026-11-30 19:57 EST from the betty login node, at commit `b289644`. Jobs 11414126 (node dgx008) and 11414127 (node dgx010) started at 19:57:51.
 
 | job | ID | job name |
 |---|---|---|
