@@ -79,6 +79,7 @@ This module is pure pre-processing: it never touches anything under ``data/``.
 
 import ast
 import json
+import random
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Union
@@ -412,7 +413,7 @@ COMPACT_SYSTEM_PROMPT = compact_system_prompt(include_edges=False, include_tools
 COMPACT_SYSTEM_PROMPT_WITH_EDGES = compact_system_prompt(include_edges=True, include_tools=False)
 
 
-def _graph_block(graph_dict: dict, include_edges: bool) -> str:
+def _graph_block(graph_dict: dict, include_edges: bool, repeat_region_list: bool = False) -> str:
     """The scene-graph block, emitted once as a leading system message.
 
     Keeps the ``Scene graph:`` header so it stays the single
@@ -426,9 +427,15 @@ def _graph_block(graph_dict: dict, include_edges: bool) -> str:
     (region<=>region borders) and ``• Object Edges:`` (object<=>region) so the
     model can read connectivity from text.
     """
+    regions = graph_dict["regions"]
+    if repeat_region_list:
+        # The e22 evaluation used a fresh shuffle for each graph, independent of probe seeds.
+        second_list = regions.copy()
+        random.Random(1203).shuffle(second_list)
+        regions = regions + second_list
     lines = [
         "Scene graph:",
-        f"• Region nodes: {_node_names(graph_dict['regions'])}",
+        f"• Region nodes: {_node_names(regions)}",
         f"• Object nodes: {_node_names(graph_dict['objects'])}",
         f"• Robot location: {graph_dict['robot_location']}",
     ]
@@ -439,7 +446,8 @@ def _graph_block(graph_dict: dict, include_edges: bool) -> str:
 
 
 def _system_content(
-    graph_dict, include_edges: bool, include_tools: bool, route_only: bool = False
+    graph_dict, include_edges: bool, include_tools: bool, route_only: bool = False,
+    repeat_region_list: bool = False,
 ) -> str:
     """Leading system-message content: the system prompt + the scene-graph block.
 
@@ -457,18 +465,18 @@ def _system_content(
         include_edges=include_edges, include_tools=include_tools, route_only=route_only)
     if graph_dict is None:
         return prompt
-    block = _graph_block(graph_dict, include_edges=include_edges)
+    block = _graph_block(graph_dict, include_edges=include_edges, repeat_region_list=repeat_region_list)
     return f"{prompt}\n\n{block}" if prompt else block
 
 
-def _task_turn_content(graph_dict, task: str, include_edges: bool) -> str:
+def _task_turn_content(graph_dict, task: str, include_edges: bool, repeat_region_list: bool = False) -> str:
     """A ``user`` turn carrying its own scene graph: the block FIRST, then the task.
 
     Used for ICL demos and, in the ICL layout, for the query turn. Block-first keeps
     the task's (and the following answer's) node mentions at/after the block, so
     ``find_last_graph_scope``'s injection scope still covers them.
     """
-    block = _graph_block(graph_dict, include_edges=include_edges)
+    block = _graph_block(graph_dict, include_edges=include_edges, repeat_region_list=repeat_region_list)
     return f"{block}\n\n{task.strip()}"
 
 
@@ -960,6 +968,7 @@ def spine_to_compact_messages(
     icl_examples: int,
     route_only: bool = False,
     strict_route: bool = True,
+    repeat_region_list: bool = False,
 ) -> List[Dict[str, str]]:
     """FORWARD translator: a SPINE ``messages`` list -> compact ``messages``.
 
@@ -967,6 +976,9 @@ def spine_to_compact_messages(
     every compact scene-graph block — used by the plain-LLM baseline, which has no
     GNN and must read connectivity from text. Graph-augmented archs leave it False
     (their GNN supplies connectivity from the original SPINE JSON).
+
+    ``repeat_region_list`` appends a shuffled copy of the query graph's region
+    names to the same line, using the fixed order from the e22 repeat evaluations.
 
     ``include_tools`` selects the system-prompt tool policy (SPINE API + path
     ratification vs no tool calls) and whether assistant plans keep their action
@@ -1041,11 +1053,12 @@ def spine_to_compact_messages(
                 task = _extract_task(content)
                 if keep_icl:
                     out.append({"role": "user", "content": _task_turn_content(
-                        sg, task, include_edges=include_edges)})
+                        sg, task, include_edges=include_edges,
+                        repeat_region_list=repeat_region_list and seen_graphs == keep_icl)})
                 elif seen_graphs == 0:
                     out.append({"role": "system", "content": _system_content(
                         sg, include_edges=include_edges, include_tools=include_tools,
-                        route_only=route_only)})
+                        route_only=route_only, repeat_region_list=repeat_region_list)})
                     out.append({"role": "user", "content": task})
                 else:  # unreachable with keep_icl == 0 (only the query graph survives)
                     out.append({"role": "user", "content": task})

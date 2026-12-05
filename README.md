@@ -35,6 +35,37 @@ license). Training data ships with the repo under
 
 ## Running
 
+### e22 robot simulations
+
+For the `e22a_grep__lg` + `repeat` row, unpack `e22a_grep__lg.zip` from the
+checkpoint handoff. Use the directory containing `train_config.json` and
+`gnn_weights.pt`. The simulator uses `spine.models.InMemoryLLM` from the
+[`feature/grep` branch of jotaporras/SPINE](https://github.com/jotaporras/SPINE/tree/2be8d59e5fa8562dce8425d52fe7613977134b4a).
+Make that checkout's `src` directory available on `PYTHONPATH`.
+With a SPINE test-graph JSON, run from the repository root:
+
+```bash
+PRISM_REPEAT_REGION_LIST=1 PRISM_DISABLE_SPINE_TOOLS=1 PRISM_EVAL_MAX_NEW_TOKENS=512 \
+  python -m prism.eval.scalability_evaluation \
+    --checkpoint /path/to/e22_geo_mix_greg_k54eyujs \
+    --graphs /path/to/test_graph.json --output results/e22a-repeat \
+    --backend hf --four-bit --text-edge-list none --use-icl false
+```
+
+Set `PRISM_REPEAT_REGION_LIST=0` and use a separate output directory for the
+original prompt. Both modes use the same weights. The repeat setting appends
+each region name once in a fixed shuffled order (seed 1203) on the existing
+region-list line. Both copies receive graph injection. A simulator using
+`GraphAugmentedInMemoryLLM` directly reads the same environment variable.
+For `e22b_grep__lg_multilabel`, select the extracted
+`e22_geo_schemes_greg_in1jrk2y` checkpoint directory.
+
+The hospital prompt experiments and the paired floor-plan results are recorded
+in the [hospital report](docs/2026-11-30%20e22_thin_graph_finetune_pilot.md#17-a-node-list-at-the-beginning-and-end-of-a-hospital-prompt)
+and [floor-plan tables](docs/e22_floor_plan_results.md).
+
+### Training
+
 Runs are Hydra-driven; every parameter (with docs) lives in
 `experiments/base_config.yaml`, experiment files override deltas, and any field
 can be overridden on the CLI.

@@ -212,6 +212,7 @@ class GraphAugmentedInMemoryLLM(InMemoryLLM):
             msg, include_edges=self.include_edges, include_tools=self.include_tools,
             icl_examples=self.icl_examples,
             route_only=(self.response_format == "route_only"),
+            repeat_region_list=(os.environ.get("PRISM_REPEAT_REGION_LIST") == "1"),
             # Live rollout: assistant turns are the model's OWN prior outputs, so a
             # malformed answer must grade as wrong, not abort the eval sample.
             strict_route=False)

@@ -65,6 +65,18 @@ def _rollout(plan="[answer(kitchen_1 -> hall_2 -> lab_3)]"):
     ]
 
 
+def test_e22_repeat_matches_the_evaluated_region_line():
+    rollout = _rollout()
+    policy = dict(include_edges=False, include_tools=False, icl_examples=0, route_only=True)
+    original = compact_prompt.spine_to_compact_messages(rollout, **policy)
+    repeated = compact_prompt.spine_to_compact_messages(rollout, **policy, repeat_region_list=True)
+    first = "• Region nodes: kitchen_1, hall_2, lab_3, store_4, yard_5"
+    second = "store_4, yard_5, kitchen_1, lab_3, hall_2"
+    assert first + "\n" in original[0]["content"]
+    assert repeated[0]["content"] == original[0]["content"].replace(first, f"{first}, {second}")
+    assert repeated[1:] == original[1:]
+
+
 # ---------------------------------------------------------------------------
 # Contract text
 # ---------------------------------------------------------------------------
