@@ -229,6 +229,7 @@ def preprocess_dataset(
     spine_tools: str,
     icl_examples: int,
     response_format: str = "think_route",
+    num_proc: int = 1,
 ) -> datasets.Dataset:
     """Prepare a raw JSON dataset for training.
 
@@ -414,7 +415,8 @@ def preprocess_dataset(
         else:
             example["edge_list_idx"] = []
         return example
-    ds = ds.map(_add_graph_token_indices)
+    map_kwargs = {"num_proc": num_proc} if num_proc > 1 else {}
+    ds = ds.map(_add_graph_token_indices, **map_kwargs)
     return ds
 
 
@@ -438,6 +440,7 @@ def load_and_split_dataset(data_cfg, tokenizer):
     """
     if os.environ.get("PRISM_DISABLE_DATASET_CACHE") == "1":
         datasets.disable_caching()
+    num_proc = int(os.environ.get("PRISM_PREPROCESS_NUM_PROC", "1"))
     full_dataset = datasets.load_dataset("json", data_files=[data_cfg.train_files], split="train")
     if data_cfg.debug:
         full_dataset = full_dataset.select(range(round(len(full_dataset) * data_cfg.dataset_proportion)))
@@ -445,7 +448,7 @@ def load_and_split_dataset(data_cfg, tokenizer):
     full_dataset = preprocess_dataset(
         full_dataset, tokenizer, text_edge_list=data_cfg.text_edge_list,
         spine_tools=data_cfg.spine_tools, icl_examples=data_cfg.icl_examples,
-        response_format=data_cfg.response_format)
+        response_format=data_cfg.response_format, num_proc=num_proc)
 
     if data_cfg.val_files:
         train_dataset = full_dataset
@@ -455,7 +458,7 @@ def load_and_split_dataset(data_cfg, tokenizer):
         eval_dataset = preprocess_dataset(
             eval_dataset, tokenizer, text_edge_list=data_cfg.text_edge_list,
             spine_tools=data_cfg.spine_tools, icl_examples=data_cfg.icl_examples,
-            response_format=data_cfg.response_format)
+            response_format=data_cfg.response_format, num_proc=num_proc)
         print(f"Using pre-split val file: {len(train_dataset)} train / {len(eval_dataset)} eval")
     elif data_cfg.val_frac and data_cfg.val_frac > 0.0:
         dataset_size = len(full_dataset)

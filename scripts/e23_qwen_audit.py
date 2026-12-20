@@ -54,7 +54,9 @@ def _audit_split(
     *,
     text_edge_list: str,
     response_format: str,
+    node_cov_sample: int = 200,
 ) -> dict:
+    datasets.disable_caching()
     raw_train = datasets.load_dataset("json", data_files=[train_file], split="train")
     raw_val = datasets.load_dataset("json", data_files=[val_file], split="train")
     proc_train = prism_data.preprocess_dataset(
@@ -64,6 +66,7 @@ def _audit_split(
         spine_tools="none",
         icl_examples=0,
         response_format=response_format,
+        num_proc=8,
     )
     proc_val = prism_data.preprocess_dataset(
         raw_val,
@@ -72,60 +75,72 @@ def _audit_split(
         spine_tools="none",
         icl_examples=0,
         response_format=response_format,
+        num_proc=8,
     )
 
     def _inspect(ds, raw_len: int) -> dict:
         lengths = [len(x) for x in ds["input_ids"]]
         empty_asst = 0
         ends_with_eos = 0
+        empty_scene_idx = 0
         node_cov_ratios = []
         sample_checks = []
         eos_id = tokenizer.eos_token_id
-        for i in range(len(ds)):
+        n = len(ds)
+        # Check exact node-level span coverage across a stratified sample (and all of val/small splits).
+        if n <= node_cov_sample:
+            cov_indices = set(range(n))
+        else:
+            cov_indices = set(int(i * (n - 1) / (node_cov_sample - 1)) for i in range(node_cov_sample))
+        for i in range(n):
             row = ds[i]
             ids = row["input_ids"]
             asst_idx = row["assistant_idx"]
             if not asst_idx:
                 empty_asst += 1
-            else:
-                if ids[asst_idx[-1]] == eos_id:
-                    ends_with_eos += 1
-            sg = row["scene_graph_dict"]
-            all_names = [n["name"] for n in sg["regions"] + sg["objects"]]
-            variants = gnn_llm.node_token_variants(all_names, tokenizer)
-            scope = gnn_llm.find_last_graph_scope(ids, tokenizer)
-            imap = gnn_llm.build_injection_map(ids, variants, scope_start=scope)
-            node_cov_ratios.append(len(imap) / max(1, len(all_names)))
-            if i < 3:
-                sup_ids = [ids[p] for p in asst_idx]
-                sample_checks.append(
-                    {
-                        "idx": i,
-                        "seq_len": len(ids),
-                        "num_nodes": len(all_names),
-                        "injected_nodes": len(imap),
-                        "assistant_tokens": len(asst_idx),
-                        "last_supervised_id": sup_ids[-1] if sup_ids else None,
-                        "last_supervised_tok": (
-                            tokenizer.convert_ids_to_tokens([sup_ids[-1]])[0]
-                            if sup_ids
-                            else None
-                        ),
-                        "decoded_supervised_preview": tokenizer.decode(
-                            sup_ids[:40], skip_special_tokens=False
-                        ),
-                        "decoded_supervised_tail": tokenizer.decode(
-                            sup_ids[-20:], skip_special_tokens=False
-                        ),
-                    }
-                )
+            elif ids[asst_idx[-1]] == eos_id:
+                ends_with_eos += 1
+            if not row["scene_node_idx"]:
+                empty_scene_idx += 1
+            if i in cov_indices or i < 3:
+                sg = row["scene_graph_dict"]
+                all_names = [nd["name"] for nd in sg["regions"] + sg["objects"]]
+                variants = gnn_llm.node_token_variants(all_names, tokenizer)
+                scope = gnn_llm.find_last_graph_scope(ids, tokenizer)
+                imap = gnn_llm.build_injection_map(ids, variants, scope_start=scope)
+                node_cov_ratios.append(len(imap) / max(1, len(all_names)))
+                if i < 3:
+                    sup_ids = [ids[p] for p in asst_idx]
+                    sample_checks.append(
+                        {
+                            "idx": i,
+                            "seq_len": len(ids),
+                            "num_nodes": len(all_names),
+                            "injected_nodes": len(imap),
+                            "assistant_tokens": len(asst_idx),
+                            "last_supervised_id": sup_ids[-1] if sup_ids else None,
+                            "last_supervised_tok": (
+                                tokenizer.convert_ids_to_tokens([sup_ids[-1]])[0]
+                                if sup_ids
+                                else None
+                            ),
+                            "decoded_supervised_preview": tokenizer.decode(
+                                sup_ids[:40], skip_special_tokens=False
+                            ),
+                            "decoded_supervised_tail": tokenizer.decode(
+                                sup_ids[-20:], skip_special_tokens=False
+                            ),
+                        }
+                    )
         return {
             "raw_rows": raw_len,
-            "kept_rows": len(ds),
-            "dropped_rows": raw_len - len(ds),
+            "kept_rows": n,
+            "dropped_rows": raw_len - n,
             "lengths": _len_stats(lengths),
             "empty_assistant_idx": empty_asst,
+            "empty_scene_node_idx": empty_scene_idx,
             "ends_with_eos_count": ends_with_eos,
+            "node_coverage_checked": len(node_cov_ratios),
             "node_coverage_min": float(min(node_cov_ratios)),
             "node_coverage_mean": float(np.mean(node_cov_ratios)),
             "node_coverage_full_count": int(sum(r == 1.0 for r in node_cov_ratios)),
