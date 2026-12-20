@@ -78,13 +78,17 @@ def train_model(config: omegaconf.DictConfig):
 
     # Model & tokenizer
     device_map = {"": 0} if config.trainer.device >= 0 else "auto"
+    model_revision = config.model.get("revision")
     llm = AutoModelForCausalLM.from_pretrained(
         config.model.path,
+        revision=model_revision,
         torch_dtype="auto",
         quantization_config=bnb_config,  # None if not 4-bit
         device_map=device_map,
     )
-    tokenizer = AutoTokenizer.from_pretrained(config.model.path, use_fast=True)
+    tokenizer = AutoTokenizer.from_pretrained(
+        config.model.path, revision=model_revision, use_fast=True
+    )
     _ensure_pad_tokens(tokenizer, llm)
     tokenizer.padding_side = "right"  # ty: ignore[invalid-assignment]
 
@@ -282,6 +286,7 @@ def train_model(config: omegaconf.DictConfig):
         gnn_config = {
             "architecture": config.gnn.arch,
             "base_model": config.model.path,
+            **({"base_model_revision": model_revision} if model_revision else {}),
             "text_edge_list": config.data.text_edge_list,
             # Cross-section (config.model), and LOAD-BEARING at reload: loaders pass it
             # to every arch that honours it. It was previously absent from this dict, so
@@ -390,6 +395,7 @@ def train_model(config: omegaconf.DictConfig):
             train_config={
                 "architecture": config.gnn.arch,
                 "base_model": config.model.path,
+                **({"base_model_revision": model_revision} if model_revision else {}),
                 "text_edge_list": config.data.text_edge_list,
                 "spine_tools": config.data.spine_tools,
                 "icl_examples": config.data.icl_examples,

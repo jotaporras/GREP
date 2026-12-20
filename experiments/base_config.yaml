@@ -19,6 +19,8 @@ model:
   # downsized to 12B — override explicitly for the smaller/cheaper bases:
   #   google/gemma-4-12B-it              # text-only 12B (fast dev only; NOT the confirmatory base)
   path: google/gemma-4-31B-it
+  # Optional HF Hub commit SHA to pin base model + tokenizer (null = repo default).
+  revision: null
   # disable_graph_token_rope: position_id 0 on node-name tokens so RoPE is identity
   # there (set true for the norope_graph run).
   disable_graph_token_rope: false

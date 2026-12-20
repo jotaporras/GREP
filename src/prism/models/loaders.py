@@ -74,6 +74,11 @@ def from_pretrained(
         device: Physical GPU index (e.g. 0, 1). -1 uses device_map="auto".
     """
     device_map = {"": 0} if device >= 0 else "auto"
+    revision = None
+    tc_path = os.path.join(path, "train_config.json")
+    if os.path.exists(tc_path):
+        with open(tc_path) as f:
+            revision = json.load(f).get("base_model_revision")
     adapter_cfg_path = os.path.join(path, "adapter_config.json")
     if os.path.exists(adapter_cfg_path):
         if base_model is None:
@@ -81,6 +86,7 @@ def from_pretrained(
                 base_model = json.load(f)["base_model_name_or_path"]
         model = AutoModelForCausalLM.from_pretrained(
             base_model,
+            revision=revision,
             torch_dtype="auto",
             device_map=device_map,
             quantization_config=_bnb_config(load_in_4bit),
@@ -90,6 +96,7 @@ def from_pretrained(
     else:
         model = AutoModelForCausalLM.from_pretrained(
             path,
+            revision=revision,
             torch_dtype="auto",
             device_map=device_map,
             quantization_config=_bnb_config(load_in_4bit),
@@ -282,9 +289,11 @@ def graph_augmented_llm_from_pretrained(
     gnn_cfg = load_gnn_config(path)
 
     base_model_path = gnn_cfg["base_model"]
+    revision = gnn_cfg.get("base_model_revision")
 
     llm = AutoModelForCausalLM.from_pretrained(
         base_model_path,
+        revision=revision,
         torch_dtype="auto",
         device_map=device_map,
         quantization_config=_bnb_config(load_in_4bit),
@@ -293,12 +302,7 @@ def graph_augmented_llm_from_pretrained(
     if os.path.exists(os.path.join(path, "adapter_config.json")):
         peft_model = get_peft_model(llm, PeftConfig.from_pretrained(path))
         state_dict = load_file(os.path.join(path, "adapter_model.safetensors"))
-        remapped = {}
-        for k, v in state_dict.items():
-            k = re.sub(r'base_model\.model\.llm\.model\.', 'base_model.model.model.', k)
-            k = re.sub(r'\.lora_([AB])\.weight', r'.lora_\1.default.weight', k)
-            remapped[k] = v
-        peft_model.load_state_dict(remapped, strict=False)
+        load_lora_state_dict(peft_model, state_dict, path)
         # 4-bit: merging requantizes base+delta to the nf4 grid, rounding the LoRA
         # away (erased the e14 fine-tunes: 0.700 -> 0.057). Keep the adapter
         # attached — llm's module tree already carries the loaded LoRA layers —

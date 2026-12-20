@@ -65,6 +65,7 @@ PE_DIR=$PROJ/pretrained_pe
 ARM="${ARM:?set ARM=hop_depth|text_edges|greg|greg_a}"
 DATASET="${DATASET:-geo_v1}"
 MODEL="${MODEL:-google/gemma-4-31B-it}"
+MODEL_REVISION="${MODEL_REVISION:-null}"
 # The 31B stage-1 LoRA does not fit another base model: a non-default MODEL
 # must bring its own STAGE1_LORA.
 if [[ "$MODEL" == "google/gemma-4-31B-it" ]]; then
@@ -106,6 +107,8 @@ case "$DATASET" in
   *) echo "unknown DATASET=$DATASET (geo_v1|geo_v2|geo_v2_mix|geo_v2_schemes|geo_v2_thin)"; exit 2 ;;
 esac
 EVAL_GRAPHS=${EVAL_GRAPHS:-$PROJ/data/n_60_vllm_v3/gen/nav_n60_gemma_data/split/test_graphs}
+POST_TRAIN_GRAPHS=${POST_TRAIN_GRAPHS:-$EVAL_GRAPHS}
+SAVE_TOTAL_LIMIT=${SAVE_TOTAL_LIMIT:-1}
 
 MAX_STEPS=${MAX_STEPS:--1}
 # EPOCHS: 4 for geo_v1. geo_v2 text_edges does not fit 4 epochs in 48 h on one
@@ -176,6 +179,7 @@ echo "=== python: $(which python) ==="
 srun python -m prism.training.train_v3 \
     --config-name=e9_base_config \
     model.path="$MODEL" \
+    model.revision="$MODEL_REVISION" \
     "${ARM_ARGS[@]}" \
     data.train_files="$DATA_SPLIT/formatted_all_new__train.json" \
     data.val_files="$DATA_SPLIT/formatted_all_new__val.json" \
@@ -185,7 +189,7 @@ srun python -m prism.training.train_v3 \
     data.spine_tools=none data.icl_examples=0 \
     trainer.freeze_lora=false trainer.freeze_pe=false \
     trainer.learning_rate="$LR" trainer.epochs="$EPOCHS" trainer.max_steps="$MAX_STEPS" \
-    +trainer.sft.save_total_limit=1 "${SAVE_ARGS[@]}" \
+    +trainer.sft.save_total_limit="$SAVE_TOTAL_LIMIT" "${SAVE_ARGS[@]}" \
     trainer.init_from="$INIT_FROM" \
     trainer.checkpoint_dir="$CHECKPOINT_DIR" \
     trainer.resume_from_checkpoint="$RESUME_FROM" \
@@ -195,7 +199,7 @@ srun python -m prism.training.train_v3 \
     wandb.run_name="$RUN_NAME" wandb.tag="$TAG" \
     eval.data="$EVAL_GRAPHS" eval.num_graphs=-1 eval.epoch_interval="$EVAL_EPOCH_INTERVAL" \
     eval.use_icl=false eval.keep_robot_location="${KEEP_ROBOT_LOCATION:-false}" \
-    eval.post_train_graphs="$EVAL_GRAPHS"
+    eval.post_train_graphs="$POST_TRAIN_GRAPHS"
 
 RUN_DIR=$(ls -dt "$CHECKPOINT_DIR/${RUN_NAME}"_???????? | head -1)
 test -n "$RUN_DIR" || { echo "no run dir ${RUN_NAME}_<wandb id> under $CHECKPOINT_DIR"; exit 2; }

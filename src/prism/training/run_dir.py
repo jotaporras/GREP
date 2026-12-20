@@ -17,7 +17,8 @@ import torch
 # and eval.checkpoint.resolve_prompt_policy reads them at the top level. Nesting them
 # made that resolver always return the "predates the knob" fallback ("none", 0), so an
 # ICL/tool-trained graph checkpoint was silently re-evaluated zero-shot and tool-free.
-_RUN_META_KEYS = ("architecture", "base_model", "text_edge_list", "injection_scope",
+_RUN_META_KEYS = ("architecture", "base_model", "base_model_revision",
+                  "text_edge_list", "injection_scope",
                   "edge_weights", "spine_tools", "icl_examples")
 
 
