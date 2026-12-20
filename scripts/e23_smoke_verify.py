@@ -225,7 +225,7 @@ def _check_reload_and_400_step(smoke_dir: str, size_graph_files: dict[str, str],
 def _check_route_grader(constraints_dir: str) -> dict:
     os.environ["GREP_JUDGE"] = "0"
     os.environ["GREP_PATH_RESCUE"] = "0"
-    files = sorted(glob.glob(os.path.join(constraints_dir, "n0130", "*.json")))
+    files = sorted(glob.glob(os.path.join(constraints_dir, "n0130", "test_graphs", "*.json")))
     found = {"direct": None, "avoid": None, "via": None}
     for gf in files:
         with open(gf) as f:
@@ -316,10 +316,10 @@ def main() -> None:
     args = p.parse_args()
 
     size_files = {
-        "40": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0040", "*.json")))[0],
-        "130": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0130", "*.json")))[0],
-        "200": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0200", "*.json")))[0],
-        "400": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0400", "*.json")))[0],
+        "40": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0040", "test_graphs", "*.json")))[0],
+        "130": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0130", "test_graphs", "*.json")))[0],
+        "200": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0200", "test_graphs", "*.json")))[0],
+        "400": sorted(glob.glob(os.path.join(args.geo_scale_dir, "n0400", "test_graphs", "*.json")))[0],
     }
 
     report = {

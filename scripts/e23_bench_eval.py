@@ -445,7 +445,10 @@ def main() -> None:
     injection_scope = checkpoint.resolve_injection_scope(args.checkpoint)
     dmap_counts, cpu_offload = _device_map_info(model)
 
-    graph_files = prism_data._resolve_graph_files(args.graphs)
+    graphs_target = args.graphs
+    if os.path.isdir(graphs_target) and os.path.isdir(os.path.join(graphs_target, "test_graphs")):
+        graphs_target = os.path.join(graphs_target, "test_graphs")
+    graph_files = prism_data._resolve_graph_files(graphs_target)
     task_items = []
     for gf in graph_files:
         stem = os.path.splitext(os.path.basename(gf))[0]
