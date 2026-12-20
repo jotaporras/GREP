@@ -37,7 +37,8 @@ from transformers import (
     PreTrainedTokenizer,
     TrainerCallback,
 )
-from peft import LoraConfig, PeftModel
+from peft import LoraConfig, PeftConfig, PeftModel, get_peft_model
+from safetensors.torch import load_file
 from trl import SFTConfig, SFTTrainer
 
 
@@ -197,16 +198,30 @@ def train_model(config: omegaconf.DictConfig):
             "an EXISTING adapter is attached (is_trainable=False). With a fresh adapter "
             "there is nothing to freeze and the LoRA would train regardless.")
     if attach_existing_adapter:
-        model = PeftModel.from_pretrained(
-            model, lora_from, is_trainable=not config.trainer.freeze_lora
+        peft_cfg = PeftConfig.from_pretrained(lora_from)
+        if peft_cfg.base_model_name_or_path != config.model.path:
+            raise ValueError(
+                f"Adapter {lora_from} was trained on {peft_cfg.base_model_name_or_path!r}, "
+                f"which does not match config.model.path={config.model.path!r}."
+            )
+        peft_cfg.inference_mode = False
+        model = get_peft_model(model, peft_cfg)
+        n_loaded = model_loaders.load_lora_state_dict(
+            model,
+            load_file(os.path.join(lora_from, "adapter_model.safetensors")),
+            lora_from,
         )
+        if config.trainer.freeze_lora:
+            for n, p in model.named_parameters():
+                if "lora_" in n:
+                    p.requires_grad = False
         if config.trainer.gradient_checkpointing and not config.trainer.freeze_lora:
             # Replicate TRL's get_peft_model behavior so LoRA gradients flow back
             # through the frozen base under gradient checkpointing.
             model.enable_input_require_grads()
         print(
             f"[multistage] attached {'frozen' if config.trainer.freeze_lora else 'trainable'} "
-            f"LoRA adapter from {lora_from}"
+            f"LoRA adapter from {lora_from} ({n_loaded} tensors verified)"
         )
 
     train_dataset, eval_dataset = data.load_and_split_dataset(config.data, tokenizer)

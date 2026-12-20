@@ -59,3 +59,38 @@ def test_mismatched_keys_fail_loud(tmp_path):
     wrong = {k.replace("q_proj", "k_proj"): v for k, v in saved.items()}
     with pytest.raises(RuntimeError, match="did not load"):
         load_lora_state_dict(_peft(1), wrong, str(tmp_path))
+
+
+class Wrapper(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.llm = Tiny()
+
+    def forward(self, x):
+        return self.llm(x)
+
+
+def test_plain_adapter_loads_into_graph_wrapper_and_back(tmp_path):
+    plain = _peft(0)
+    with torch.no_grad():
+        for n, p in plain.named_parameters():
+            if "lora_B" in n:
+                p.normal_()
+    plain_dir = tmp_path / "plain"
+    plain.save_pretrained(plain_dir)
+    saved_plain = load_file(plain_dir / "adapter_model.safetensors")
+
+    wrapped = get_peft_model(Wrapper(), LoraConfig(r=2, target_modules=["q_proj", "v_proj"]))
+    n = load_lora_state_dict(wrapped, saved_plain, str(plain_dir))
+    assert n == len(saved_plain)
+    for k, v in _lora(plain).items():
+        wk = k.replace("base_model.model.", "base_model.model.llm.", 1)
+        torch.testing.assert_close(_lora(wrapped)[wk], v)
+
+    wrap_dir = tmp_path / "wrapped"
+    wrapped.save_pretrained(wrap_dir)
+    saved_wrap = load_file(wrap_dir / "adapter_model.safetensors")
+    fresh_plain = _peft(1)
+    assert load_lora_state_dict(fresh_plain, saved_wrap, str(wrap_dir)) == len(saved_wrap)
+    for k, v in _lora(plain).items():
+        torch.testing.assert_close(_lora(fresh_plain)[k], v)

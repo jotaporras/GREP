@@ -30,10 +30,11 @@ def _check_updates(smoke_dir: str, stage1_lora_dir: str) -> dict:
 
     s1_lora = load_file(os.path.join(stage1_lora_dir, "adapter_model.safetensors"))
     s2_lora = load_file(os.path.join(smoke_dir, "adapter_model.safetensors"))
+    s1_norm = {k.replace("base_model.model.llm.", "base_model.model.", 1): v for k, v in s1_lora.items()}
     lora_changed = 0
     lora_max_diff = 0.0
     for k, v2 in s2_lora.items():
-        v1 = s1_lora[k]
+        v1 = s1_norm[k.replace("base_model.model.llm.", "base_model.model.", 1)]
         diff = float((v2.float() - v1.float()).abs().max().item())
         if diff > 0.0:
             lora_changed += 1

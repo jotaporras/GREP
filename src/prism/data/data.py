@@ -436,6 +436,8 @@ def load_and_split_dataset(data_cfg, tokenizer):
         (train_dataset, eval_dataset) — ``eval_dataset`` is ``None`` when no
         validation set is configured.
     """
+    if os.environ.get("PRISM_DISABLE_DATASET_CACHE") == "1":
+        datasets.disable_caching()
     full_dataset = datasets.load_dataset("json", data_files=[data_cfg.train_files], split="train")
     if data_cfg.debug:
         full_dataset = full_dataset.select(range(round(len(full_dataset) * data_cfg.dataset_proportion)))

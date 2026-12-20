@@ -34,16 +34,22 @@ def load_lora_state_dict(peft_model, state_dict: dict, path: str = "<adapter>") 
 
     ``save_pretrained`` writes keys WITHOUT the adapter name
     (``...lora_A.weight``), while the live PeftModel names them
-    ``...lora_A.default.weight``. A ``strict=False`` load of the raw keys matches
-    nothing and silently leaves the fresh LoRA (B = 0, i.e. the untrained base
-    model): every plain-LLM cross_eval before 2026-11-04 ran that way (the
-    byte-identical text_edges generations of zalttwkb / m2kn8nqs / vk4qq3ps).
-    The graph loader already inserted ``.default``; this shares that remap and
-    adds the check. Returns the number of LoRA tensors loaded.
+    ``...lora_A.default.weight``. Also reconciles the ``.llm.`` wrapper segment
+    in both directions (plain LLM ↔ graph-wrapper model). Returns the number of
+    LoRA tensors loaded.
     """
+    expects_llm = any(
+        k.startswith("base_model.model.llm.")
+        for k in peft_model.state_dict()
+        if "lora_" in k
+    )
     remapped = {}
     for k, v in state_dict.items():
-        k = re.sub(r'base_model\.model\.llm\.model\.', 'base_model.model.model.', k)
+        if expects_llm:
+            if k.startswith("base_model.model.") and not k.startswith("base_model.model.llm."):
+                k = "base_model.model.llm." + k[len("base_model.model."):]
+        else:
+            k = re.sub(r'^base_model\.model\.llm\.', 'base_model.model.', k)
         k = re.sub(r'\.lora_([AB])\.weight$', r'.lora_\1.default.weight', k)
         remapped[k] = v
     missing, unexpected = peft_model.load_state_dict(remapped, strict=False)
